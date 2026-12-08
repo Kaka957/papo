@@ -23,10 +23,16 @@
   }
 
   // ---- download
+  
+  // ---- download
   const box = document.querySelector('[data-download]');
   if (!box) return;
-  const fmtSize = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1).replace('.', ',') + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
-  const SAFE = /^[A-Za-z0-9][A-Za-z0-9._ -]{0,100}$/;
+
+  const fmtSize = (n) =>
+    n >= 1048576
+      ? (n / 1048576).toFixed(1).replace('.', ',') + ' MB'
+      : Math.max(1, Math.round(n / 1024)) + ' KB';
+
   const el = (tag, props = {}, ...kids) => {
     const e = Object.assign(document.createElement(tag), props);
     e.append(...kids);
@@ -36,28 +42,85 @@
   const showUnavailable = () => {
     box.replaceChildren(
       el('h3', { textContent: 'Papo para Windows' }),
-      el('p', { className: 'note', textContent: 'O instalador ainda não foi publicado neste endereço. Enquanto isso, você já pode usar o Papo direto no navegador.' }),
-      el('a', { className: 'btn', href: appUrl, textContent: 'Usar no navegador' }),
+      el('p', {
+        className: 'note',
+        textContent: 'Não foi possível localizar o instalador. Tente novamente mais tarde.'
+      }),
+      el('a', {
+        className: 'btn',
+        href: 'https://github.com/Kaka957/papo/releases/latest',
+        textContent: 'Ver versões no GitHub'
+      }),
+      el('a', {
+        className: 'btn secondary',
+        href: appUrl,
+        textContent: 'Usar no navegador'
+      })
     );
   };
 
-  fetch('/downloads/latest.json', { cache: 'no-cache' })
-    .then((r) => (r.ok ? r.json() : Promise.reject(new Error('sem instalador'))))
-    .then((d) => {
-      if (!d || !SAFE.test(d.file || '')) throw new Error('arquivo inválido');
+  fetch('https://api.github.com/repos/Kaka957/papo/releases/latest', {
+    headers: { Accept: 'application/vnd.github+json' },
+    cache: 'no-cache'
+  })
+    .then((r) => {
+      if (!r.ok) throw new Error('Não foi possível consultar a versão');
+      return r.json();
+    })
+    .then((release) => {
+      const assets = release.assets || [];
+
+      const setup = assets.find((a) =>
+        /^Papo-Setup-.*\.exe$/i.test(a.name)
+      );
+
+      const portable = assets.find((a) =>
+        /^Papo-portatil-.*\.exe$/i.test(a.name)
+      );
+
+      if (!setup || !setup.browser_download_url) {
+        throw new Error('Instalador não encontrado');
+      }
+
       const kids = [
-        el('h3', { textContent: `Papo para Windows${d.version ? ' · versão ' + d.version : ''}` }),
-        el('p', { className: 'note', textContent: `Windows 10 ou 11, 64 bits${d.size ? ' · ' + fmtSize(d.size) : ''}${d.publishedAt ? ' · publicado em ' + new Date(d.publishedAt).toLocaleDateString('pt-BR') : ''}` }),
-        el('div', { className: 'actions' }, el('a', { className: 'btn', href: '/downloads/' + encodeURIComponent(d.file), textContent: 'Baixar o instalador' })),
+        el('h3', {
+          textContent: `Papo para Windows · versão ${release.tag_name || ''}`
+        }),
+        el('p', {
+          className: 'note',
+          textContent:
+            `Windows 10 ou 11, 64 bits · ${fmtSize(setup.size)}` +
+            (release.published_at
+              ? ' · publicado em ' +
+                new Date(release.published_at).toLocaleDateString('pt-BR')
+              : '')
+        }),
+        el('div', { className: 'actions' },
+          el('a', {
+            className: 'btn',
+            href: setup.browser_download_url,
+            textContent: 'Baixar o instalador'
+          })
+        )
       ];
-      if (d.sha256 && /^[a-f0-9]{64}$/i.test(d.sha256)) {
-        kids.push(el('p', { className: 'note', textContent: 'SHA-256 do instalador (confira depois de baixar):' }), el('code', { className: 'hash', textContent: d.sha256 }));
+
+      if (portable && portable.browser_download_url) {
+        kids.push(
+          el('p', { className: 'note' },
+            'Prefere sem instalar? ',
+            el('a', {
+              href: portable.browser_download_url,
+              textContent: 'Baixar versão portátil'
+            }),
+            ` (${fmtSize(portable.size)})`
+          )
+        );
       }
-      const p = d.portable;
-      if (p && SAFE.test(p.file || '')) {
-        kids.push(el('p', { className: 'note' }, 'Prefere sem instalar? ', el('a', { href: '/downloads/' + encodeURIComponent(p.file), textContent: 'Baixar a versão portátil' }), p.size ? ` (${fmtSize(p.size)})` : ''));
-      }
+
       box.replaceChildren(...kids);
     })
-    .catch(showUnavailable);
+    .catch((error) => {
+      console.error('Erro ao carregar download do PAPO:', error);
+      showUnavailable();
+    });
 })();
