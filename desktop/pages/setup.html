@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Papo</title>
+  <link rel="stylesheet" href="pages.css">
+</head>
+<body>
+  <main class="card">
+    <img src="logo.svg" alt="" width="64" height="64">
+    <h1>Conectar ao servidor do Papo</h1>
+    <p class="muted">Digite o endereço do servidor onde está a sua conta. Você recebe esse endereço de quem administra o Papo.</p>
+    <form id="form" novalidate>
+      <label for="url">Endereço do servidor</label>
+      <input id="url" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://papo.seudominio.com.br" autofocus>
+      <p id="msg" class="msg" role="alert"></p>
+      <button id="go" type="submit">Conectar</button>
+    </form>
+    <p class="small muted">Só conecte em servidores em que você confia. A conexão é sempre protegida (https).</p>
+    <button id="quit" class="link" type="button">Sair</button>
+  </main>
+  <script src="setup.js"></script>
+</body>
+</html>

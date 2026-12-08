@@ -1,0 +1,244 @@
+// Permissões, checagens de acesso e "serializadores" (o que cada objeto revela ao navegador).
+import { get, all, marks } from './db.js';
+import { fail } from './http.js';
+import { isOnline } from './realtime.js';
+
+// ------------------------------------------------------------ Permissões
+export const P = {
+  MANAGE_SERVER: 1,     // editar nome, ícone, banner, descrição; ver/revogar convites
+  MANAGE_CHANNELS: 2,   // criar, renomear, apagar e reordenar canais e categorias
+  MANAGE_MESSAGES: 4,   // apagar mensagens de outros e fixar
+  KICK: 8,              // expulsar membros
+  BAN: 16,              // banir e desbanir
+  CREATE_INVITE: 32,    // criar convites
+};
+export const ALL_PERMS = Object.values(P).reduce((a, b) => a | b, 0);
+export const DEFAULT_MOD_PERMS = P.MANAGE_CHANNELS | P.MANAGE_MESSAGES | P.KICK | P.BAN | P.CREATE_INVITE;
+export const DEFAULT_MEMBER_PERMS = P.CREATE_INVITE;
+export const ROLE_RANK = { owner: 3, mod: 2, member: 1 };
+
+export function permsOf(server, member) {
+  if (!member) return 0;
+  if (member.role === 'owner' || server.owner_id === member.user_id) return ALL_PERMS;
+  if (member.role === 'mod') return server.perms_mod & ALL_PERMS;
+  return server.perms_member & ALL_PERMS;
+}
+
+/** Usuário precisa ser membro do servidor. Não membro recebe 404 (não revelamos que existe). */
+export async function requireMember(serverId, userId) {
+  const server = await get('SELECT * FROM servers WHERE id = ?', serverId);
+  const member = server && await get('SELECT * FROM members WHERE server_id = ? AND user_id = ?', serverId, userId);
+  if (!server || !member) fail(404, 'Servidor não encontrado.');
+  return { server, member, perms: permsOf(server, member) };
+}
+
+export async function requirePerm(serverId, userId, perm) {
+  const ctx = await requireMember(serverId, userId);
+  if ((ctx.perms & perm) !== perm) fail(403, 'Você não tem permissão para isso.');
+  return ctx;
+}
+
+/** Acesso a um canal (de servidor ou DM). Retorna { channel, server, member, perms }. */
+export async function requireChannel(channelId, userId) {
+  const channel = await get('SELECT * FROM channels WHERE id = ?', channelId);
+  if (!channel) fail(404, 'Canal não encontrado.');
+  if (channel.type === 'dm') {
+    const ok = await get('SELECT 1 FROM dm_members WHERE channel_id = ? AND user_id = ?', channelId, userId);
+    if (!ok) fail(404, 'Canal não encontrado.');
+    return { channel, server: null, member: null, perms: 0 };
+  }
+  const { server, member, perms } = await requireMember(channel.server_id, userId);
+  return { channel, server, member, perms };
+}
+
+export async function serverMemberIds(serverId) {
+  return (await all('SELECT user_id FROM members WHERE server_id = ?', serverId)).map((r) => r.user_id);
+}
+export async function dmMemberIds(channelId) {
+  return (await all('SELECT user_id FROM dm_members WHERE channel_id = ?', channelId)).map((r) => r.user_id);
+}
+export async function channelAudience(channel) {
+  return channel.type === 'dm' ? dmMemberIds(channel.id) : serverMemberIds(channel.server_id);
+}
+
+/** Todos que compartilham algum servidor ou conversa direta com o usuário (incluindo ele). */
+export async function relatedUserIds(userId) {
+  return (await all(`
+    SELECT m2.user_id AS id FROM members m1 JOIN members m2 ON m1.server_id = m2.server_id WHERE m1.user_id = ?
+    UNION
+    SELECT d2.user_id AS id FROM dm_members d1 JOIN dm_members d2 ON d1.channel_id = d2.channel_id WHERE d1.user_id = ?
+    UNION
+    SELECT CASE WHEN user_a = ? THEN user_b ELSE user_a END AS id FROM friendships WHERE status = 'accepted' AND (user_a = ? OR user_b = ?)
+    UNION SELECT ?::bigint AS id
+  `, userId, userId, userId, userId, userId, userId)).map((r) => r.id);
+}
+
+export async function canSeeUser(viewerId, targetId) {
+  if (viewerId === targetId) return true;
+  return !!(await get(`
+    SELECT 1 FROM members m1 JOIN members m2 ON m1.server_id = m2.server_id WHERE m1.user_id = ? AND m2.user_id = ?
+    UNION ALL
+    SELECT 1 FROM dm_members d1 JOIN dm_members d2 ON d1.channel_id = d2.channel_id WHERE d1.user_id = ? AND d2.user_id = ?
+    UNION ALL
+    SELECT 1 FROM friendships f WHERE f.status = 'accepted' AND f.user_a = LEAST(?::bigint, ?::bigint) AND f.user_b = GREATEST(?::bigint, ?::bigint)
+    LIMIT 1
+  `, viewerId, targetId, viewerId, targetId, viewerId, targetId, viewerId, targetId));
+}
+
+// --------------------------------------------------------- Serializadores
+export const isPlus = (u) => !!u && u.plus_until > Date.now();
+
+export function presenceFor(u, viewerId) {
+  if (!isOnline(u.id)) return 'offline';
+  if (u.presence === 'invisible') return viewerId === u.id ? 'invisible' : 'offline';
+  return u.presence;
+}
+
+/** Perfil público. Avatar/banner animados só aparecem enquanto o Papo Plus estiver ativo. */
+export function publicUser(u, viewerId) {
+  const plus = isPlus(u);
+  return {
+    id: u.id,
+    username: u.username,
+    displayName: u.display_name,
+    avatar: u.avatar && (plus || !u.avatar_animated) ? u.avatar : null,
+    banner: u.banner && (plus || !u.banner_animated) ? u.banner : null,
+    accentColor: u.accent_color,
+    bio: u.bio,
+    customStatus: u.custom_status,
+    presence: presenceFor(u, viewerId),
+    plus,
+    nameColor: plus ? u.name_color : null,
+    createdAt: u.created_at,
+  };
+}
+
+export function selfUser(u) {
+  return {
+    ...publicUser(u, u.id),
+    presenceSetting: u.presence,
+    plusUntil: u.plus_until,
+    rawNameColor: u.name_color,
+    termsVersion: u.terms_version,
+    // Dados da própria conta (nunca vão para outras pessoas: publicUser não os inclui).
+    email: u.email || null,
+    emailVerified: !!u.email_verified_at,
+  };
+}
+
+export async function usersByIds(ids, viewerId) {
+  const uniq = [...new Set(ids)].filter((x) => x != null);
+  if (!uniq.length) return new Map();
+  const rows = await all(`SELECT * FROM users WHERE id IN (${marks(uniq)})`, ...uniq);
+  return new Map(rows.map((u) => [u.id, publicUser(u, viewerId)]));
+}
+
+export async function serializeServer(server, member) {
+  const perms = permsOf(server, member);
+  const categories = await all('SELECT id, name, position FROM categories WHERE server_id = ? ORDER BY position, id', server.id);
+  const channels = await all(
+    'SELECT id, category_id AS "categoryId", type, name, topic, position FROM channels WHERE server_id = ? ORDER BY position, id',
+    server.id,
+  );
+  const memberCount = (await get('SELECT COUNT(*) AS c FROM members WHERE server_id = ?', server.id)).c;
+  return {
+    id: server.id,
+    name: server.name,
+    icon: server.icon,
+    banner: server.banner,
+    description: server.description,
+    ownerId: server.owner_id,
+    systemChannelId: server.system_channel_id,
+    permsConfig: { mod: server.perms_mod, member: server.perms_member },
+    memberCount,
+    myRole: member.role,
+    myNickname: member.nickname,
+    perms,
+    categories,
+    channels,
+  };
+}
+
+export function serializeMember(m, u, viewerId) {
+  return { userId: m.user_id, role: m.role, nickname: m.nickname, joinedAt: m.joined_at, user: publicUser(u, viewerId) };
+}
+
+/** Monta mensagens completas (autor, anexos, reações, resposta, menções) com poucas consultas. */
+export async function serializeMessages(rows, viewerId) {
+  if (!rows.length) return [];
+  const ids = rows.map((r) => r.id);
+  const replyIds = rows.map((r) => r.reply_to).filter(Boolean);
+  const replies = replyIds.length
+    ? await all(`SELECT id, author_id, content, type, flags FROM messages WHERE id IN (${marks(replyIds)})`, ...replyIds)
+    : [];
+  const replyMap = new Map(replies.map((r) => [r.id, r]));
+  const users = await usersByIds([...rows.map((r) => r.author_id), ...replies.map((r) => r.author_id)], viewerId);
+
+  const atts = await all(
+    `SELECT id, message_id, name, mime, size, width, height FROM uploads WHERE message_id IN (${marks(ids)}) ORDER BY created_at, id`,
+    ...ids,
+  );
+  const reacts = await all(
+    `SELECT message_id, emoji, COUNT(*) AS c, MAX(CASE WHEN user_id = ? THEN 1 ELSE 0 END) AS me, MIN(created_at) AS first_at
+     FROM reactions WHERE message_id IN (${marks(ids)}) GROUP BY message_id, emoji ORDER BY first_at`,
+    viewerId, ...ids,
+  );
+  const ments = await all(`SELECT message_id, user_id FROM mentions WHERE message_id IN (${marks(ids)})`, ...ids);
+
+  const by = (arr) => {
+    const m = new Map();
+    for (const x of arr) {
+      if (!m.has(x.message_id)) m.set(x.message_id, []);
+      m.get(x.message_id).push(x);
+    }
+    return m;
+  };
+  const attBy = by(atts);
+  const reactBy = by(reacts);
+  const mentBy = by(ments);
+
+  return rows.map((r) => {
+    let replyTo = null;
+    if (r.reply_to) {
+      const ref = replyMap.get(r.reply_to);
+      replyTo = ref
+        ? { id: ref.id, author: users.get(ref.author_id) || null, content: ref.content.slice(0, 300), type: ref.type, flags: ref.flags }
+        : { id: r.reply_to, deleted: true };
+    }
+    return {
+      id: r.id,
+      channelId: r.channel_id,
+      type: r.type,
+      author: users.get(r.author_id) || null,
+      content: r.content,
+      flags: r.flags,
+      replyTo,
+      attachments: (attBy.get(r.id) || []).map((a) => ({
+        id: a.id, name: a.name, mime: a.mime, size: a.size, width: a.width, height: a.height,
+      })),
+      reactions: (reactBy.get(r.id) || []).map((x) => ({ emoji: x.emoji, count: x.c, me: !!x.me })),
+      mentions: (mentBy.get(r.id) || []).map((x) => x.user_id),
+      pinned: !!r.pinned_at,
+      editedAt: r.edited_at,
+      createdAt: r.created_at,
+    };
+  });
+}
+
+export async function serializeMessage(row, viewerId) {
+  return (await serializeMessages([row], viewerId))[0];
+}
+
+// ------------------------------------------------------- amizades e bloqueios
+export const pair = (a, b) => [Math.min(a, b), Math.max(a, b)];
+
+export async function areFriends(a, b) {
+  if (a === b) return false;
+  const [x, y] = pair(a, b);
+  return !!(await get("SELECT 1 FROM friendships WHERE user_a = ? AND user_b = ? AND status = 'accepted'", x, y));
+}
+
+/** Verdadeiro se um dos dois bloqueou o outro. */
+export async function blockedEitherWay(a, b) {
+  return !!(await get('SELECT 1 FROM blocks WHERE (blocker_id = ? AND blocked_id = ?) OR (blocker_id = ? AND blocked_id = ?)', a, b, b, a));
+}

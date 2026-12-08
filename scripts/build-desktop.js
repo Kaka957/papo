@@ -1,0 +1,54 @@
+'use strict';
+// Gera o instalador do Papo Desktop (Windows).
+//
+//   PAPO_API_URL=https://papo.seudominio.com.br  node scripts/build-desktop.js
+//
+// Variáveis (todas opcionais):
+//   PAPO_API_URL      servidor central embutido no instalador. Sem isso, o app pergunta o endereço no primeiro uso.
+//   PAPO_LOCK_SERVER  1 = o app só abre esse servidor (sem "Trocar servidor"). Exige PAPO_API_URL.
+//   PAPO_UPDATE_URL   pasta https onde ficam latest.yml + instalador (liga a atualização automática).
+// Argumento: --dir  só empacota a pasta (dist/win-unpacked), sem gerar instaladores (mais rápido, para testes).
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { normalizeAppUrl } = require('../desktop/appurl.js');
+const { normalizeUpdateUrl } = require('../desktop/updater.js');
+
+const root = path.join(__dirname, '..');
+const cfgFile = path.join(root, 'app-config.json');
+const original = fs.readFileSync(cfgFile, 'utf8');
+const die = (m) => { console.error('\nERRO: ' + m + '\n'); process.exit(1); };
+
+const cfg = { appUrl: '', updateUrl: '', lockServer: false };
+if (process.env.PAPO_API_URL) {
+  try { cfg.appUrl = normalizeAppUrl(process.env.PAPO_API_URL); } catch (e) { die('PAPO_API_URL: ' + e.message); }
+  if (/^http:/.test(cfg.appUrl)) console.warn('AVISO: o servidor embutido usa http://localhost: serve só para testes, não para distribuir.');
+}
+if (process.env.PAPO_UPDATE_URL) {
+  cfg.updateUrl = normalizeUpdateUrl(process.env.PAPO_UPDATE_URL);
+  if (!cfg.updateUrl) die('PAPO_UPDATE_URL precisa ser um endereço https (ex.: https://papo.seudominio.com.br/downloads).');
+}
+if (process.env.PAPO_LOCK_SERVER === '1') {
+  if (!cfg.appUrl) die('PAPO_LOCK_SERVER=1 exige PAPO_API_URL.');
+  cfg.lockServer = true;
+}
+
+const args = ['--win'];
+if (process.argv.includes('--dir')) args.push('--dir');
+if (cfg.updateUrl) args.push('-c.publish.provider=generic', `-c.publish.url=${cfg.updateUrl}`);
+
+console.log('Servidor embutido :', cfg.appUrl || '(nenhum: o app pergunta no primeiro uso)');
+console.log('Atualização auto. :', cfg.updateUrl || '(desligada)');
+console.log('Servidor travado  :', cfg.lockServer ? 'sim' : 'não');
+
+fs.writeFileSync(cfgFile, JSON.stringify(cfg, null, 2) + '\n');
+let status = 1;
+try {
+  // Chama o CLI pelo Node (sem shell): funciona mesmo com espaços no caminho da pasta.
+  const cli = path.join(root, 'node_modules', 'electron-builder', 'cli.js');
+  if (!fs.existsSync(cli)) die('electron-builder não encontrado. Rode "npm install" nesta pasta primeiro.');
+  status = spawnSync(process.execPath, [cli, ...args], { cwd: root, stdio: 'inherit' }).status ?? 1;
+} finally {
+  fs.writeFileSync(cfgFile, original); // não deixa o endereço "assado" no repositório
+}
+process.exit(status);

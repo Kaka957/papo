@@ -1,0 +1,21 @@
+node_modules/
+dist/
+node-runtime/
+
+# Segredos e configuração local: NUNCA versionar
+.env
+deploy/.env
+config.env
+papo.env
+*.pem
+*.key
+
+# Dados locais, backups e artefatos de teste
+papo/data/
+data/
+backups/
+dl-out/
+*.dump
+*.sqlite
+*.db
+*.log

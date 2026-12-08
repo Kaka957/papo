@@ -1,0 +1,21 @@
+# Backup do banco (pg_dump) e dos arquivos locais. Agendado por papo-backup.timer.
+#   sudo systemctl enable --now papo-backup.timer
+# Precisa do pacote postgresql-client. A cópia FORA do servidor deve ser configurada à parte
+# (ex.: rclone/aws s3 cp sobre /var/backups/papo, via ExecStartPost ou outro timer).
+[Unit]
+Description=Backup do Papo
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=papo
+Group=papo
+WorkingDirectory=/opt/papo/papo
+EnvironmentFile=/etc/papo/papo.env
+Environment=BACKUP_DIR=/var/backups/papo
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning scripts/backup.js
+ReadWritePaths=/var/backups/papo /var/lib/papo
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true

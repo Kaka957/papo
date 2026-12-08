@@ -1,0 +1,16 @@
+{
+  "name": "Papo",
+  "short_name": "Papo",
+  "description": "Papo: servidores, canais de texto e voz, mensagens diretas e chamadas.",
+  "lang": "pt-BR",
+  "start_url": "/app",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#12131b",
+  "theme_color": "#12131b",
+  "icons": [
+    { "src": "/img/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/img/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/img/logo.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

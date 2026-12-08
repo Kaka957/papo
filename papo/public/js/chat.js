@@ -1,0 +1,880 @@
+// Área de conversa: mensagens, composição, anexos, respostas, edição, reações e "digitando".
+import { h, icon, iconBtn, clear, fmtTime, fmtStamp, fmtFull, fmtLongDate, sameDay, fmtSize } from './dom.js';
+import { S, P, can, nameOf, userColor, findChannel, emit, putUser, memberOf } from './state.js';
+import { GET, POST, PATCH, PUT, DELETE, upload, fileUrl } from './api.js';
+import { avatarEl, contextMenu, toast, toastError, confirmDialog, lightbox, plusBadge, modal, promptDialog } from './ui.js';
+import { renderFriendsHome } from './friends.js';
+import { renderContent, plainText, isEmojiOnly } from './markdown.js';
+import { openEmojiPicker, emojiNode, replaceShortcodes } from './emoji.js';
+import { openProfileCard } from './profile.js';
+import { openPins } from './panels.js';
+import { R } from './layout.js';
+import { openNewDm } from './serverSettings.js';
+
+const GROUP_MS = 7 * 60_000;
+let C = null; // estado da tela atual de conversa
+const pendingAtts = [];
+let replyTo = null;
+let editingId = null;
+let lastTypingSent = 0;
+let unreadMarker = null;
+
+function store(channelId) {
+  if (!S.messages.has(channelId)) S.messages.set(channelId, { list: [], hasMore: true, loaded: false, history: false });
+  return S.messages.get(channelId);
+}
+
+// ===================================================================== abrir conversa
+export async function openChat(channelId, { messageId = null } = {}) {
+  C?.resizeObs?.disconnect();
+  clear(R.chat);
+  pendingAtts.length = 0;
+  replyTo = null;
+  editingId = null;
+  closeSide();
+  if (channelId == null) {
+    C = null;
+    R.chat.append(homeWelcome());
+    return;
+  }
+  const found = findChannel(channelId);
+  if (!found) return;
+  const { channel, server, dm } = found;
+  const rs = S.readStates.get(channelId);
+  unreadMarker = rs && (S.lastMessageIds.get(channelId) || 0) > (rs.lastReadId || 0) ? rs.lastReadId || 0 : null;
+
+  const list = h('div', { class: 'messages', attrs: { role: 'log', 'aria-live': 'polite', 'aria-label': 'Mensagens' } });
+  const scroller = h('div', { class: 'scroller' }, list);
+  const historyBar = h('div', { class: 'history-bar hidden' },
+    h('span', { text: 'Você está vendo mensagens antigas' }),
+    h('button', { class: 'link', type: 'button', text: 'Ir para o presente', on: { click: () => jumpToPresent() } }));
+  const newBar = h('button', { class: 'new-bar hidden', type: 'button', on: { click: () => scrollToBottom(true) } }, 'Novas mensagens abaixo ', icon('arrowDown', 14));
+  const typing = h('div', { class: 'typing', attrs: { 'aria-live': 'polite' } });
+  const composer = buildComposer(channel, server, dm);
+  const wrap = h('div', { class: 'messages-wrap' }, historyBar, scroller, newBar);
+  R.chat.append(wrap, typing, composer.el);
+  C = { channelId, channel, server, dm, list, scroller, historyBar, newBar, typing, composer, loadingOlder: false, stick: true };
+
+  scroller.addEventListener('scroll', onScroll);
+  // Se a área do chat muda de tamanho (painel da chamada abre/fecha, imagem carrega,
+  // janela redimensionada) e você estava no fim, continua no fim.
+  C.resizeObs = new ResizeObserver(() => {
+    if (C?.scroller !== scroller || !C.stick) return;
+    scroller.scrollTop = scroller.scrollHeight;
+    ackSoon();
+  });
+  C.resizeObs.observe(scroller);
+  C.resizeObs.observe(list);
+  setupDrop(R.chat);
+
+  const st = store(channelId);
+  if (messageId) await loadAround(channelId, messageId);
+  else if (!st.loaded || st.history) {
+    list.append(h('div', { class: 'loading', text: 'Carregando mensagens…' }));
+    try {
+      const { messages } = await GET(`/api/channels/${channelId}/messages?limit=50`);
+      if (C?.channelId !== channelId) return;
+      messages.forEach((m) => m.author && putUser(m.author));
+      st.list = messages;
+      st.hasMore = messages.length === 50;
+      st.loaded = true;
+      st.history = false;
+    } catch (e) {
+      toastError(e);
+    }
+  }
+  if (C?.channelId !== channelId) return;
+  renderList();
+  if (messageId) highlight(messageId);
+  else scrollToBottom();
+  renderTyping();
+  composer.focus();
+  ackSoon();
+}
+
+function homeWelcome() {
+  return h('div', { class: 'home-welcome' },
+    renderFriendsHome(),
+    h('div', { class: 'home-actions' },
+      h('button', { class: 'btn secondary', type: 'button', text: 'Começar uma conversa', on: { click: () => openNewDm() } }),
+      h('button', { class: 'btn secondary', type: 'button', text: 'Criar ou entrar em um servidor', on: { click: () => import('./serverSettings.js').then((m) => m.openAddServer()) } })));
+}
+
+async function loadAround(channelId, messageId) {
+  const st = store(channelId);
+  const { messages } = await GET(`/api/channels/${channelId}/messages?around=${messageId}&limit=50`);
+  messages.forEach((m) => m.author && putUser(m.author));
+  st.list = messages;
+  st.loaded = true;
+  st.hasMore = true;
+  const last = messages[messages.length - 1]?.id || 0;
+  st.history = last < (S.lastMessageIds.get(channelId) || 0);
+}
+
+async function jumpToPresent() {
+  const st = store(C.channelId);
+  st.loaded = false;
+  st.history = false;
+  await openChat(C.channelId);
+}
+
+export function jumpTo(channelId, messageId) {
+  if (C?.channelId === channelId) {
+    const el = C.list.querySelector(`[data-id="${messageId}"]`);
+    if (el) { highlight(messageId); return; }
+    loadAround(channelId, messageId).then(() => { renderList(); highlight(messageId); }).catch(toastError);
+    return;
+  }
+  const f = findChannel(channelId);
+  if (!f) return;
+  import('./nav.js').then(({ go }) => go(f.server?.id ?? null, channelId, { messageId }));
+}
+
+function highlight(messageId) {
+  const el = C?.list.querySelector(`[data-id="${messageId}"]`);
+  if (!el) return;
+  el.scrollIntoView({ block: 'center' });
+  el.classList.add('flash');
+  setTimeout(() => el.classList.remove('flash'), 2000);
+}
+
+// ===================================================================== renderização da lista
+function isGrouped(prev, m) {
+  return prev && prev.type === 0 && m.type === 0 && !m.replyTo && prev.author?.id === m.author?.id
+    && m.createdAt - prev.createdAt < GROUP_MS && sameDay(prev.createdAt, m.createdAt);
+}
+
+function renderList() {
+  if (!C) return;
+  const st = store(C.channelId);
+  clear(C.list);
+  if (!st.hasMore) C.list.append(channelWelcome());
+  else C.list.append(h('div', { class: 'load-older', text: 'Carregando mensagens antigas…' }));
+  let prev = null;
+  let markerDone = false;
+  for (const m of st.list) {
+    if (!prev || !sameDay(prev.createdAt, m.createdAt)) C.list.append(h('div', { class: 'day-divider' }, h('span', { text: fmtLongDate(m.createdAt) })));
+    if (!markerDone && unreadMarker != null && m.id > unreadMarker && m.author?.id !== S.me.id) {
+      C.list.append(h('div', { class: 'unread-divider' }, h('span', { text: 'Novas' })));
+      markerDone = true;
+    }
+    C.list.append(messageEl(m, isGrouped(prev, m) && !(markerDone && prev && prev.id <= unreadMarker)));
+    prev = m;
+  }
+  C.historyBar.classList.toggle('hidden', !st.history);
+}
+
+function channelWelcome() {
+  const { channel, server, dm } = C;
+  if (dm) {
+    const u = dm.recipient ? S.users.get(dm.recipient.id) || dm.recipient : null;
+    return h('div', { class: 'channel-welcome' },
+      avatarEl(u, 80),
+      h('h2', { text: u ? u.displayName : 'Conta excluída' }),
+      u ? h('p', { class: 'muted' }, 'Este é o começo do seu histórico de mensagens diretas com ', h('strong', { text: '@' + u.username }), '.') : null);
+  }
+  const isSystem = server?.systemChannelId === channel.id;
+  return h('div', { class: 'channel-welcome' },
+    h('div', { class: 'welcome-icon' }, icon('hash', 44)),
+    h('h2', { text: `Bem-vindo(a) a #${channel.name}!` }),
+    h('p', { class: 'muted', text: isSystem && server.description ? server.description : `Este é o começo do canal #${channel.name}.` }));
+}
+
+const JOIN_PHRASES = [
+  (n) => [n, ' chegou. Diga oi!'],
+  (n) => ['Que bom te ver, ', n, '!'],
+  (n) => [n, ' entrou no servidor.'],
+  (n) => ['Abram espaço: ', n, ' está aqui!'],
+  (n) => [n, ' acabou de puxar uma cadeira.'],
+];
+
+function nameNode(user, serverId) {
+  if (!user) return h('span', { class: 'msg-name', text: 'Usuário' });
+  const n = h('span', {
+    class: 'msg-name', text: nameOf(user.id, serverId), style: { color: userColor(user.id) },
+    attrs: { role: 'button', tabindex: '0' },
+  });
+  n.addEventListener('click', (e) => openProfileCard(user.id, e.currentTarget, serverId));
+  return n;
+}
+
+function messageEl(m, grouped) {
+  const serverId = C.server?.id ?? null;
+  if (m.type === 1 || m.type === 2) {
+    const who = nameNode(m.author, serverId);
+    const content = m.type === 1
+      ? [who, ' fixou ', h('button', { class: 'link', type: 'button', text: 'uma mensagem', on: { click: () => m.replyTo?.id && jumpTo(C.channelId, m.replyTo.id) } }),
+        ' neste canal. ', h('button', { class: 'link', type: 'button', text: 'Ver todas as mensagens fixadas.', on: { click: (e) => openPins(C.channelId, e.currentTarget) } })]
+      : JOIN_PHRASES[m.id % JOIN_PHRASES.length](who);
+    return h('div', { class: 'msg system', dataset: { id: m.id } },
+      h('div', { class: 'msg-gutter' }, icon(m.type === 1 ? 'pin' : 'chevronRight', 16, m.type === 2 ? 'green' : '')),
+      h('div', { class: 'msg-body' }, h('div', { class: 'msg-content' }, content, h('span', { class: 'msg-time', text: fmtStamp(m.createdAt), attrs: { title: fmtFull(m.createdAt) } }))));
+  }
+  const mentioned = m.mentions?.includes(S.me.id);
+  const el = h('div', {
+    class: ['msg', grouped && 'grouped', mentioned && 'mentioned', m.pending && 'pending', m.failed && 'failed'],
+    dataset: { id: m.id }, attrs: { 'data-testid': 'msg' },
+  });
+  if (m.replyTo) el.append(replyRef(m.replyTo, serverId));
+  if (grouped) el.append(h('div', { class: 'msg-gutter' }, h('span', { class: 'msg-time-hover', text: fmtTime(m.createdAt), attrs: { title: fmtFull(m.createdAt) } })));
+  else {
+    const av = avatarEl(m.author, 40, { cls: 'msg-avatar' });
+    av.addEventListener('click', (e) => m.author && openProfileCard(m.author.id, e.currentTarget, serverId));
+    el.append(h('div', { class: 'msg-gutter' }, av));
+  }
+  const body = h('div', { class: 'msg-body' });
+  if (!grouped) {
+    const member = serverId ? memberOf(serverId, m.author?.id) : null;
+    body.append(h('div', { class: 'msg-head' },
+      nameNode(m.author, serverId),
+      m.author?.plus ? plusBadge(true) : null,
+      member?.role === 'owner' ? h('span', { class: 'role-tag owner', text: 'DONO' }) : member?.role === 'mod' ? h('span', { class: 'role-tag mod', text: 'MOD' }) : null,
+      h('span', { class: 'msg-time', text: fmtStamp(m.createdAt), attrs: { title: fmtFull(m.createdAt) } })));
+  }
+  body.append(contentEl(m, serverId));
+  if (m.attachments?.length) body.append(attachmentsEl(m));
+  if (m.reactions?.length) body.append(reactionsEl(m));
+  el.append(body);
+  if (!m.pending) el.append(actionsEl(m));
+  el.addEventListener('contextmenu', (e) => {
+    if (e.target.closest('a, img, video, audio') || m.pending) return;
+    e.preventDefault();
+    contextMenu(e.clientX, e.clientY, messageMenu(m));
+  });
+  return el;
+}
+
+function contentEl(m, serverId) {
+  const wrap = h('div', { class: ['msg-content', isEmojiOnly(m.content, m.flags) && 'jumbo'] });
+  if (m.content) wrap.append(renderContent(m.content, { flags: m.flags, serverId, onMention: (uid, node) => openProfileCard(uid, node, serverId) }));
+  if (m.editedAt) wrap.append(h('span', { class: 'edited', text: ' (editado)', attrs: { title: fmtFull(m.editedAt) } }));
+  if (m.failed) wrap.append(h('span', { class: 'failed-note', text: ' — não enviada' }));
+  return wrap;
+}
+
+function replyRef(ref, serverId) {
+  if (ref.deleted || !ref.author) return h('div', { class: 'msg-reply deleted' }, h('span', { class: 'reply-spine' }), h('em', { text: 'A mensagem original foi apagada.' }));
+  return h('div', { class: 'msg-reply', on: { click: () => jumpTo(C.channelId, ref.id) } },
+    h('span', { class: 'reply-spine' }),
+    avatarEl(ref.author, 16),
+    h('span', { class: 'reply-name', text: '@' + nameOf(ref.author.id, serverId), style: { color: userColor(ref.author.id) } }),
+    h('span', { class: 'reply-text', text: plainText(ref.content, serverId).slice(0, 140) || 'Clique para ver o anexo' }));
+}
+
+function attachmentsEl(m) {
+  const wrap = h('div', { class: 'attachments' });
+  for (const a of m.attachments) {
+    const url = fileUrl(a.id);
+    if (a.mime.startsWith('image/')) {
+      const maxW = 400;
+      const maxH = 300;
+      let w = a.width || maxW;
+      let hh = a.height || maxH;
+      const k = Math.min(1, maxW / w, maxH / hh);
+      w = Math.round(w * k); hh = Math.round(hh * k);
+      wrap.append(h('button', { class: 'att-image', type: 'button', attrs: { 'aria-label': 'Abrir imagem ' + a.name }, on: { click: () => lightbox(url, a.name) } },
+        h('img', { src: url, alt: a.name, loading: 'lazy', width: w, height: hh, style: { width: w + 'px', height: hh + 'px' } })));
+    } else if (a.mime.startsWith('video/')) {
+      wrap.append(h('video', { class: 'att-video', src: url, controls: true, preload: 'metadata' }));
+    } else if (a.mime.startsWith('audio/')) {
+      wrap.append(h('div', { class: 'att-file' }, icon('file', 28), h('div', { class: 'att-info' },
+        h('a', { href: url + '?download=1', text: a.name, attrs: { download: a.name } }), h('span', { class: 'muted small', text: fmtSize(a.size) }),
+        h('audio', { src: url, controls: true, preload: 'none' }))));
+    } else {
+      wrap.append(h('div', { class: 'att-file' }, icon('file', 28),
+        h('div', { class: 'att-info' }, h('a', { href: url + '?download=1', text: a.name, attrs: { download: a.name } }), h('span', { class: 'muted small', text: fmtSize(a.size) })),
+        h('a', { class: 'icon-btn', href: url + '?download=1', attrs: { download: a.name, 'aria-label': 'Baixar', 'data-tip': 'Baixar' } }, icon('download', 20))));
+    }
+  }
+  return wrap;
+}
+
+const reactorCache = new Map();
+function reactionsEl(m) {
+  const wrap = h('div', { class: 'reactions' });
+  for (const r of m.reactions) {
+    const b = h('button', {
+      class: ['reaction', r.me && 'me'], type: 'button',
+      attrs: { 'aria-pressed': String(!!r.me), 'aria-label': `${r.emoji} ${r.count}` },
+      on: { click: () => toggleReaction(m, r.emoji) },
+    }, emojiNode(r.emoji), h('span', { class: 'count', text: String(r.count) }));
+    b.addEventListener('mouseenter', async () => {
+      const key = m.id + '|' + r.emoji + '|' + r.count;
+      if (!reactorCache.has(key)) {
+        reactorCache.set(key, '…');
+        try {
+          const { reactions } = await GET(`/api/messages/${m.id}/reactions`);
+          const names = reactions.filter((x) => x.emoji === r.emoji).map((x) => x.user.displayName);
+          reactorCache.set(key, names.slice(0, 12).join(', ') + (names.length > 12 ? ` e mais ${names.length - 12}` : '') + ' reagiu');
+        } catch { reactorCache.delete(key); }
+      }
+      b.dataset.tip = reactorCache.get(key) || '';
+    });
+    wrap.append(b);
+  }
+  wrap.append(h('button', { class: 'reaction add', type: 'button', attrs: { 'aria-label': 'Adicionar reação', 'data-tip': 'Adicionar reação' }, on: { click: (e) => openEmojiPicker(e.currentTarget, (v) => toggleReaction(m, v, true)) } }, icon('smile', 16)));
+  return wrap;
+}
+
+function actionsEl(m) {
+  const own = m.author?.id === S.me.id;
+  return h('div', { class: 'msg-actions' },
+    iconBtn('smile', 'Adicionar reação', (e) => openEmojiPicker(e.currentTarget, (v) => toggleReaction(m, v, true), { placement: 'left' }), { size: 18 }),
+    iconBtn('reply', 'Responder', () => startReply(m), { size: 18 }),
+    own ? iconBtn('edit', 'Editar', () => startEdit(m.id), { size: 18 }) : null,
+    iconBtn('more', 'Mais', (e) => { const r = e.currentTarget.getBoundingClientRect(); contextMenu(r.left - 150, r.bottom, messageMenu(m)); }, { size: 18 }));
+}
+
+function canManageMessages() {
+  return C.server ? can(C.server.id, P.MANAGE_MESSAGES) : false;
+}
+
+function messageMenu(m) {
+  const own = m.author?.id === S.me.id;
+  const canPin = C.dm ? true : canManageMessages();
+  const canDelete = own || canManageMessages();
+  return [
+    { label: 'Adicionar reação', icon: 'smile', onClick: () => { const el = C.list.querySelector(`[data-id="${m.id}"] .msg-actions`); openEmojiPicker(el || C.composer.el, (v) => toggleReaction(m, v, true), { placement: 'left' }); } },
+    own && { label: 'Editar mensagem', icon: 'edit', onClick: () => startEdit(m.id) },
+    { label: 'Responder', icon: 'reply', onClick: () => startReply(m) },
+    canPin && { label: m.pinned ? 'Desafixar mensagem' : 'Fixar mensagem', icon: 'pin', onClick: () => togglePin(m) },
+    m.content && { label: 'Copiar texto', icon: 'copy', onClick: () => navigator.clipboard?.writeText(plainText(m.content, C.server?.id)).then(() => toast('Texto copiado.')) },
+    'sep',
+    !own && { label: 'Denunciar mensagem', icon: 'flag', onClick: () => reportMessage(m) },
+    canDelete && { label: 'Apagar mensagem', icon: 'trash', danger: true, onClick: () => deleteMessage(m) },
+    { label: 'Copiar ID da mensagem', onClick: () => navigator.clipboard?.writeText(String(m.id)) },
+  ];
+}
+
+// ===================================================================== ações de mensagem
+async function toggleReaction(m, emoji, forceAdd = false) {
+  const cur = store(m.channelId).list.find((x) => x.id === m.id) || m;
+  const mine = cur.reactions?.find((r) => r.emoji === emoji)?.me;
+  try {
+    if (mine && !forceAdd) await DELETE(`/api/messages/${m.id}/reactions`, { emoji });
+    else if (!mine) await PUT(`/api/messages/${m.id}/reactions`, { emoji });
+  } catch (e) { toastError(e); }
+}
+
+async function togglePin(m) {
+  try {
+    if (m.pinned) await DELETE(`/api/messages/${m.id}/pin`);
+    else await PUT(`/api/messages/${m.id}/pin`);
+    toast(m.pinned ? 'Mensagem desafixada.' : 'Mensagem fixada.');
+  } catch (e) { toastError(e); }
+}
+
+async function deleteMessage(m) {
+  const preview = h('div', { class: 'msg-preview' }, h('strong', { text: nameOf(m.author?.id, C.server?.id) }), h('p', { text: plainText(m.content, C.server?.id).slice(0, 300) || '(anexo)' }));
+  const ok = await confirmDialog({ title: 'Apagar mensagem', message: 'Tem certeza de que deseja apagar esta mensagem? Não dá para desfazer.', confirmLabel: 'Apagar', danger: true, extra: preview });
+  if (!ok) return;
+  try { await DELETE(`/api/messages/${m.id}`); } catch (e) { toastError(e); }
+}
+
+async function reportMessage(m) {
+  const reason = await promptDialog({
+    title: 'Denunciar mensagem', label: 'O que há de errado com esta mensagem?', maxLength: 1000, confirmLabel: 'Enviar denúncia',
+    help: 'A denúncia vai para a administração do Papo, junto com uma cópia da mensagem.',
+  });
+  if (reason == null) return;
+  try { await POST(`/api/messages/${m.id}/report`, { reason }); toast('Denúncia enviada. Obrigado.'); } catch (e) { toastError(e); }
+}
+
+function startReply(m) {
+  replyTo = { message: m, mention: true };
+  C.composer.renderReply();
+  C.composer.focus();
+}
+
+function startEdit(id) {
+  const st = store(C.channelId);
+  const m = st.list.find((x) => x.id === id);
+  if (!m) return;
+  editingId = id;
+  const el = C.list.querySelector(`[data-id="${id}"]`);
+  const content = el?.querySelector('.msg-content');
+  if (!content) return;
+  const ta = h('textarea', { class: 'edit-box', value: toEditable(m.content), attrs: { 'aria-label': 'Editar mensagem' } });
+  const box = h('div', { class: 'edit-wrap' }, ta,
+    h('div', { class: 'edit-hint' }, 'esc para ', h('button', { class: 'link', type: 'button', text: 'cancelar', on: { click: cancel } }),
+      ' • enter para ', h('button', { class: 'link', type: 'button', text: 'salvar', on: { click: save } })));
+  content.replaceWith(box);
+  autosize(ta);
+  ta.focus();
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+  ta.addEventListener('input', () => autosize(ta));
+  ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); save(); }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancel(); }
+  });
+  function cancel() { editingId = null; box.replaceWith(contentEl(m, C.server?.id)); C.composer.focus(); }
+  async function save() {
+    const text = replaceShortcodes(ta.value).trim();
+    if (text === toEditable(m.content).trim()) return cancel();
+    if (!text && !m.attachments?.length) { cancel(); return deleteMessage(m); }
+    try {
+      await PATCH(`/api/messages/${m.id}`, { content: text });
+      editingId = null;
+    } catch (e) { toastError(e); }
+  }
+}
+
+/** "<@id>" → "@usuario" para edição. */
+function toEditable(content) {
+  return String(content || '').replace(/<@(\d{1,15})>/g, (mm, id) => {
+    const u = S.users.get(Number(id));
+    return u ? '@' + u.username : mm;
+  });
+}
+
+// ===================================================================== composição
+function autosize(ta) {
+  ta.style.setProperty('height', 'auto');
+  ta.style.setProperty('height', Math.min(ta.scrollHeight, 300) + 'px');
+}
+
+function buildComposer(channel, server, dm) {
+  const placeholder = dm
+    ? `Conversar com @${dm.recipient?.displayName || 'conta excluída'}`
+    : `Conversar em #${channel.name}`;
+  const ta = h('textarea', { class: 'composer-input', rows: 1, placeholder, maxLength: 8000, attrs: { 'aria-label': placeholder, 'data-testid': 'composer' } });
+  const fileInput = h('input', { type: 'file', multiple: true, class: 'hidden', attrs: { 'aria-hidden': 'true', tabindex: '-1' } });
+  const replyBar = h('div', { class: 'reply-bar hidden' });
+  const attList = h('div', { class: 'att-pending hidden' });
+  const counter = h('span', { class: 'char-count hidden' });
+  const suggest = h('div', { class: 'suggest hidden', attrs: { role: 'listbox' } });
+  const disabled = dm && !dm.recipient;
+  if (disabled) { ta.disabled = true; ta.placeholder = 'Esta conta foi excluída.'; }
+
+  const box = h('div', { class: 'composer' },
+    iconBtn('plusCircle', 'Enviar arquivo', () => fileInput.click(), { size: 22, cls: 'attach-btn' }),
+    ta,
+    iconBtn('smile', 'Emoji', (e) => openEmojiPicker(e.currentTarget, (v) => insertAtCaret(ta, v.startsWith('px:') ? `:${v.slice(3)}: ` : v)), { size: 22, cls: 'emoji-btn' }));
+  const el = h('div', { class: 'composer-wrap' }, suggest, replyBar, attList, box, counter, fileInput);
+
+  fileInput.addEventListener('change', () => { addFiles([...fileInput.files]); fileInput.value = ''; });
+  ta.addEventListener('paste', (e) => {
+    const files = [...(e.clipboardData?.files || [])];
+    if (files.length) { e.preventDefault(); addFiles(files); }
+  });
+
+  // ------------------------------------------------- sugestões de menção (@)
+  let sugg = [];
+  let suggIdx = 0;
+  function mentionQuery() {
+    const pos = ta.selectionStart;
+    const before = ta.value.slice(0, pos);
+    const m = /(^|\s)@([a-z0-9_.]{0,32})$/i.exec(before);
+    return m ? { q: m[2].toLowerCase(), start: pos - m[2].length - 1, end: pos } : null;
+  }
+  function candidates(q) {
+    let people;
+    if (server) people = [...(S.members.get(server.id)?.values() || [])].map((mm) => S.users.get(mm.userId) || mm.user);
+    else people = [S.me, dm?.recipient && (S.users.get(dm.recipient.id) || dm.recipient)].filter(Boolean);
+    return people
+      .filter((u) => u && (u.username.includes(q) || nameOf(u.id, server?.id).toLowerCase().includes(q)))
+      .sort((a, b) => (a.username.startsWith(q) ? 0 : 1) - (b.username.startsWith(q) ? 0 : 1) || a.username.localeCompare(b.username))
+      .slice(0, 8);
+  }
+  function renderSuggest() {
+    const mq = mentionQuery();
+    sugg = mq ? candidates(mq.q) : [];
+    clear(suggest);
+    suggest.classList.toggle('hidden', !sugg.length);
+    if (!sugg.length) return;
+    suggIdx = Math.min(suggIdx, sugg.length - 1);
+    suggest.append(h('div', { class: 'suggest-title', text: 'Membros' }));
+    sugg.forEach((u, i) => {
+      suggest.append(h('button', {
+        class: ['suggest-item', i === suggIdx && 'active'], type: 'button', attrs: { role: 'option' },
+        on: { mousedown: (e) => { e.preventDefault(); applySuggest(i); } },
+      }, avatarEl(u, 24), h('span', { text: nameOf(u.id, server?.id) }), h('span', { class: 'muted', text: '@' + u.username })));
+    });
+  }
+  function applySuggest(i) {
+    const mq = mentionQuery();
+    const u = sugg[i];
+    if (!mq || !u) return;
+    ta.value = ta.value.slice(0, mq.start) + '@' + u.username + ' ' + ta.value.slice(mq.end);
+    const caret = mq.start + u.username.length + 2;
+    ta.setSelectionRange(caret, caret);
+    sugg = [];
+    suggest.classList.add('hidden');
+    autosize(ta);
+  }
+
+  ta.addEventListener('input', () => {
+    autosize(ta);
+    renderSuggest();
+    updateCounter();
+    if (ta.value.trim() && Date.now() - lastTypingSent > 6000) {
+      lastTypingSent = Date.now();
+      POST(`/api/channels/${channel.id}/typing`).catch(() => {});
+    }
+  });
+  ta.addEventListener('keydown', (e) => {
+    if (sugg.length && !suggest.classList.contains('hidden')) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); suggIdx = (suggIdx + 1) % sugg.length; renderSuggest(); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); suggIdx = (suggIdx - 1 + sugg.length) % sugg.length; renderSuggest(); return; }
+      if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); applySuggest(suggIdx); return; }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); sugg = []; suggest.classList.add('hidden'); return; }
+    }
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); return; }
+    if (e.key === 'Escape' && replyTo) { e.preventDefault(); e.stopPropagation(); replyTo = null; renderReply(); return; }
+    if (e.key === 'ArrowUp' && !ta.value) {
+      const mine = [...store(channel.id).list].reverse().find((m) => m.author?.id === S.me.id && m.type === 0 && !m.pending);
+      if (mine) { e.preventDefault(); startEdit(mine.id); }
+    }
+  });
+  ta.addEventListener('blur', () => setTimeout(() => suggest.classList.add('hidden'), 150));
+
+  function updateCounter() {
+    const max = S.limits.maxMessage;
+    const len = ta.value.length;
+    counter.classList.toggle('hidden', len < max - 200);
+    counter.classList.toggle('over', len > max);
+    counter.textContent = String(max - len);
+  }
+
+  function renderReply() {
+    clear(replyBar);
+    replyBar.classList.toggle('hidden', !replyTo);
+    box.classList.toggle('with-reply', !!replyTo);
+    if (!replyTo) return;
+    const m = replyTo.message;
+    const own = m.author?.id === S.me.id;
+    replyBar.append(
+      h('span', {}, 'Respondendo a ', h('strong', { text: nameOf(m.author?.id, server?.id) })),
+      h('span', { class: 'spacer' }),
+      own ? null : h('button', {
+        class: ['link', 'mention-toggle', replyTo.mention ? 'on' : 'off'], type: 'button',
+        attrs: { 'data-tip': replyTo.mention ? 'Clique para não notificar o autor' : 'Clique para notificar o autor' },
+        on: { click: () => { replyTo.mention = !replyTo.mention; renderReply(); } },
+      }, icon('at', 14), replyTo.mention ? ' LIGADO' : ' DESLIGADO'),
+      iconBtn('x', 'Cancelar resposta', () => { replyTo = null; renderReply(); }, { size: 16, cls: 'tiny' }));
+  }
+
+  function renderAtts() {
+    clear(attList);
+    attList.classList.toggle('hidden', !pendingAtts.length);
+    for (const a of pendingAtts) {
+      const isImg = a.file.type.startsWith('image/') && a.preview;
+      attList.append(h('div', { class: ['att-chip', a.error && 'error'] },
+        isImg ? h('img', { src: a.preview, alt: '' }) : h('div', { class: 'att-chip-icon' }, icon('file', 32)),
+        h('span', { class: 'att-chip-name', text: a.file.name }),
+        h('span', { class: 'muted small', text: a.error || (a.done ? fmtSize(a.file.size) : `${Math.round(a.progress * 100)}%`) }),
+        iconBtn('trash', 'Remover anexo', () => removeAtt(a), { size: 16, cls: 'tiny att-remove', danger: true })));
+    }
+  }
+
+  function removeAtt(a) {
+    const i = pendingAtts.indexOf(a);
+    if (i >= 0) pendingAtts.splice(i, 1);
+    if (a.preview) URL.revokeObjectURL(a.preview);
+    if (a.id) DELETE(`/api/uploads/${a.id}`).catch(() => {});
+    renderAtts();
+  }
+
+  function addFiles(files) {
+    if (disabled) return;
+    const maxBytes = S.limits.maxUploadMB * 1048576;
+    for (const f of files) {
+      if (pendingAtts.length >= 10) { toast('No máximo 10 anexos por mensagem.', 'error'); break; }
+      if (f.size > maxBytes) {
+        toast(`"${f.name}" passa do limite de ${S.limits.maxUploadMB} MB${S.me.plus ? '' : ' (com Papo Plus o limite é maior)'}.`, 'error');
+        continue;
+      }
+      const a = { file: f, progress: 0, done: false, id: null, preview: f.type.startsWith('image/') ? URL.createObjectURL(f) : null };
+      pendingAtts.push(a);
+      a.promise = upload('attachment', f, (p) => { a.progress = p; renderAtts(); })
+        .then((r) => { a.id = r.id; a.done = true; renderAtts(); })
+        .catch((e) => { a.error = e.message; renderAtts(); });
+    }
+    renderAtts();
+    ta.focus();
+  }
+
+  async function send() {
+    if (disabled) return;
+    const text = replaceShortcodes(ta.value).trim();
+    if (text.length > S.limits.maxMessage) { toast(`Mensagem longa demais (máximo ${S.limits.maxMessage} caracteres).`, 'error'); return; }
+    const uploading = pendingAtts.filter((a) => !a.done && !a.error);
+    if (uploading.length) await Promise.all(uploading.map((a) => a.promise));
+    const ready = pendingAtts.filter((a) => a.done && a.id);
+    if (!text && !ready.length) return;
+    const nonce = 'n' + Date.now() + Math.random().toString(36).slice(2, 8);
+    const rt = replyTo;
+    const pending = {
+      id: 'p-' + nonce, nonce, pending: true, channelId: channel.id, type: 0, author: S.me, content: text, flags: 0,
+      replyTo: rt ? { id: rt.message.id, author: rt.message.author, content: rt.message.content } : null,
+      attachments: [], reactions: [], mentions: [], createdAt: Date.now(),
+    };
+    ta.value = '';
+    autosize(ta);
+    updateCounter();
+    replyTo = null;
+    renderReply();
+    const sentAtts = ready.map((a) => a.id);
+    for (const a of ready) { pendingAtts.splice(pendingAtts.indexOf(a), 1); if (a.preview) URL.revokeObjectURL(a.preview); }
+    renderAtts();
+    addMessageLocal(pending);
+    try {
+      const { message } = await POST(`/api/channels/${channel.id}/messages`, {
+        content: text, attachments: sentAtts, replyTo: rt?.message.id ?? null, mentionReply: rt ? rt.mention : undefined, nonce,
+      });
+      receiveMessage(message);
+    } catch (e) {
+      const st = store(channel.id);
+      const i = st.list.findIndex((x) => x.nonce === nonce && x.pending);
+      if (i >= 0) st.list.splice(i, 1);
+      renderList();
+      if (!ta.value) { ta.value = text; autosize(ta); }
+      toastError(e);
+    }
+  }
+
+  return {
+    el,
+    focus: () => { if (!disabled && !matchMedia('(pointer: coarse)').matches) ta.focus(); },
+    renderReply,
+    addFiles,
+    input: ta,
+  };
+}
+
+function insertAtCaret(ta, text) {
+  const s = ta.selectionStart ?? ta.value.length;
+  const e = ta.selectionEnd ?? ta.value.length;
+  ta.value = ta.value.slice(0, s) + text + ta.value.slice(e);
+  ta.setSelectionRange(s + text.length, s + text.length);
+  ta.focus();
+  ta.dispatchEvent(new Event('input'));
+}
+
+function setupDrop(area) {
+  let depth = 0;
+  const overlay = h('div', { class: 'drop-overlay hidden' }, h('div', { class: 'drop-box' }, icon('upload', 40), h('p', { text: 'Solte para enviar' })));
+  area.append(overlay);
+  area.addEventListener('dragenter', (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { depth++; overlay.classList.remove('hidden'); } });
+  area.addEventListener('dragleave', () => { depth = Math.max(0, depth - 1); if (!depth) overlay.classList.add('hidden'); });
+  area.addEventListener('dragover', (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) e.preventDefault(); });
+  area.addEventListener('drop', (e) => {
+    if (!e.dataTransfer?.files?.length) return;
+    e.preventDefault();
+    depth = 0;
+    overlay.classList.add('hidden');
+    C?.composer.addFiles([...e.dataTransfer.files]);
+  });
+}
+
+// ===================================================================== rolagem / leitura
+function atBottom() {
+  const s = C.scroller;
+  return s.scrollHeight - s.scrollTop - s.clientHeight < 60;
+}
+function scrollToBottom(smooth = false) {
+  if (!C) return;
+  C.scroller.scrollTo({ top: C.scroller.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+  C.newBar.classList.add('hidden');
+  // imagens que carregam depois mudam a altura
+  requestAnimationFrame(() => { if (C) C.scroller.scrollTop = C.scroller.scrollHeight; });
+}
+
+async function onScroll() {
+  if (!C) return;
+  const st = store(C.channelId);
+  C.stick = atBottom();
+  if (C.stick) {
+    C.newBar.classList.add('hidden');
+    ackSoon();
+    if (st.history && !C.loadingNewer) loadNewer();
+  }
+  if (C.scroller.scrollTop < 200 && st.hasMore && !C.loadingOlder && st.list.length) {
+    C.loadingOlder = true;
+    const channelId = C.channelId;
+    try {
+      const { messages } = await GET(`/api/channels/${channelId}/messages?before=${st.list[0].id}&limit=50`);
+      if (C?.channelId !== channelId) return;
+      messages.forEach((m) => m.author && putUser(m.author));
+      st.hasMore = messages.length === 50;
+      const prevH = C.scroller.scrollHeight;
+      const prevTop = C.scroller.scrollTop;
+      st.list = [...messages, ...st.list];
+      renderList();
+      C.scroller.scrollTop = C.scroller.scrollHeight - prevH + prevTop;
+    } catch (e) { toastError(e); } finally { if (C) C.loadingOlder = false; }
+  }
+}
+
+async function loadNewer() {
+  const st = store(C.channelId);
+  const last = st.list[st.list.length - 1];
+  if (!last) return;
+  C.loadingNewer = true;
+  const channelId = C.channelId;
+  try {
+    const { messages } = await GET(`/api/channels/${channelId}/messages?after=${last.id}&limit=50`);
+    if (C?.channelId !== channelId) return;
+    messages.forEach((m) => m.author && putUser(m.author));
+    st.list.push(...messages);
+    if (messages.length < 50) st.history = false;
+    const top = C.scroller.scrollTop;
+    renderList();
+    C.scroller.scrollTop = top;
+  } finally { if (C) C.loadingNewer = false; }
+}
+
+let ackTimer = null;
+function ackSoon() {
+  clearTimeout(ackTimer);
+  ackTimer = setTimeout(() => {
+    if (!C || document.hidden || !document.hasFocus()) return;
+    const st = store(C.channelId);
+    const last = [...st.list].reverse().find((m) => !m.pending);
+    if (!last || st.history) return;
+    const rs = S.readStates.get(C.channelId) || { lastReadId: 0, mentions: 0 };
+    if (last.id <= rs.lastReadId && !rs.mentions) return;
+    if (!atBottom()) return;
+    S.readStates.set(C.channelId, { lastReadId: Math.max(last.id, rs.lastReadId), mentions: 0 });
+    POST(`/api/channels/${C.channelId}/ack`, { messageId: last.id }).catch(() => {});
+    emit('unread');
+  }, 400);
+}
+window.addEventListener('focus', () => ackSoon());
+document.addEventListener('visibilitychange', () => ackSoon());
+
+// ===================================================================== eventos em tempo real
+function addMessageLocal(m) {
+  const st = store(m.channelId);
+  st.list.push(m);
+  if (C?.channelId !== m.channelId || st.history) return;
+  const stick = atBottom() || m.author?.id === S.me.id;
+  const prev = st.list[st.list.length - 2];
+  if (prev && !sameDay(prev.createdAt, m.createdAt)) C.list.append(h('div', { class: 'day-divider' }, h('span', { text: fmtLongDate(m.createdAt) })));
+  C.list.append(messageEl(m, isGrouped(prev, m)));
+  if (stick) scrollToBottom();
+  else C.newBar.classList.remove('hidden');
+}
+
+/** Mensagem nova (do servidor). Retorna true se estava visível na tela. */
+export function receiveMessage(m) {
+  if (m.author) putUser(m.author);
+  const st = S.messages.get(m.channelId);
+  S.lastMessageIds.set(m.channelId, Math.max(S.lastMessageIds.get(m.channelId) || 0, m.id));
+  if (!st || !st.loaded) return false;
+  if (st.list.some((x) => x.id === m.id)) return C?.channelId === m.channelId;
+  const pi = m.nonce ? st.list.findIndex((x) => x.pending && x.nonce === m.nonce) : -1;
+  if (pi >= 0) {
+    st.list[pi] = m;
+    if (C?.channelId === m.channelId) {
+      const el = C.list.querySelector(`[data-id="p-${m.nonce}"]`);
+      if (el) el.replaceWith(messageEl(m, isGrouped(st.list[pi - 1], m)));
+      ackSoon();
+    }
+    return C?.channelId === m.channelId;
+  }
+  if (st.history) return false;
+  addMessageLocal(m);
+  if (C?.channelId === m.channelId) { ackSoon(); return true; }
+  return false;
+}
+
+export function updateMessage(patch) {
+  const st = S.messages.get(patch.channelId);
+  if (!st) return;
+  const m = st.list.find((x) => x.id === patch.id);
+  if (!m) return;
+  Object.assign(m, patch);
+  rerenderMessage(m);
+}
+
+export function removeMessage({ id, channelId }) {
+  const st = S.messages.get(channelId);
+  if (st) st.list = st.list.filter((x) => x.id !== id);
+  // respostas a esta mensagem passam a dizer "apagada"
+  if (st) for (const x of st.list) if (x.replyTo?.id === id) { x.replyTo = { id, deleted: true }; rerenderMessage(x); }
+  if (C?.channelId === channelId) {
+    const el = C.list.querySelector(`[data-id="${id}"]`);
+    if (el) {
+      const next = el.nextElementSibling;
+      el.remove();
+      // se a próxima estava agrupada com esta, redesenha a lista para corrigir cabeçalhos
+      if (next?.classList.contains('grouped')) renderList();
+    }
+  }
+}
+
+export function reactionEvent({ messageId, channelId, emoji, userId }, add) {
+  const st = S.messages.get(channelId);
+  const m = st?.list.find((x) => x.id === messageId);
+  if (!m) return;
+  m.reactions = m.reactions || [];
+  let r = m.reactions.find((x) => x.emoji === emoji);
+  if (add) {
+    if (!r) { r = { emoji, count: 0, me: false }; m.reactions.push(r); }
+    r.count++;
+    if (userId === S.me.id) r.me = true;
+  } else if (r) {
+    r.count--;
+    if (userId === S.me.id) r.me = false;
+    if (r.count <= 0) m.reactions = m.reactions.filter((x) => x !== r);
+  }
+  rerenderMessage(m);
+}
+
+function rerenderMessage(m) {
+  if (C?.channelId !== m.channelId || editingId === m.id) return;
+  const el = C.list.querySelector(`[data-id="${m.id}"]`);
+  if (!el) return;
+  const stick = atBottom();
+  el.replaceWith(messageEl(m, el.classList.contains('grouped')));
+  if (stick) scrollToBottom();
+}
+
+export function rerenderVisible() {
+  if (!C) return;
+  const top = C.scroller.scrollTop;
+  const stick = atBottom();
+  renderList();
+  if (stick) scrollToBottom(); else C.scroller.scrollTop = top;
+}
+
+// ---------------------------------------------------------------- "fulano está digitando…"
+export function typingEvent({ channelId, userId }) {
+  if (!S.typing.has(channelId)) S.typing.set(channelId, new Map());
+  S.typing.get(channelId).set(userId, Date.now() + 9000);
+  if (C?.channelId === channelId) renderTyping();
+}
+export function stopTyping(channelId, userId) {
+  S.typing.get(channelId)?.delete(userId);
+  if (C?.channelId === channelId) renderTyping();
+}
+function renderTyping() {
+  if (!C) return;
+  clear(C.typing);
+  const m = S.typing.get(C.channelId);
+  if (!m) return;
+  const t = Date.now();
+  const ids = [...m.entries()].filter(([, exp]) => exp > t).map(([id]) => id);
+  if (!ids.length) return;
+  const names = ids.map((id) => nameOf(id, C.server?.id));
+  const strong = (n) => h('strong', { text: n });
+  let text;
+  if (names.length === 1) text = [strong(names[0]), ' está digitando…'];
+  else if (names.length === 2) text = [strong(names[0]), ' e ', strong(names[1]), ' estão digitando…'];
+  else if (names.length === 3) text = [strong(names[0]), ', ', strong(names[1]), ' e ', strong(names[2]), ' estão digitando…'];
+  else text = ['Várias pessoas estão digitando…'];
+  C.typing.append(h('span', { class: 'typing-dots' }, h('i'), h('i'), h('i')), h('span', {}, text));
+}
+setInterval(renderTyping, 1000);
+
+// ---------------------------------------------------------------- painel lateral (busca/fixadas)
+export function closeSide() {
+  if (!R.side) return;
+  clear(R.side);
+  R.side.classList.add('hidden');
+  emit('side-closed');
+}
+
+export const currentChat = () => C;
+export { modal };

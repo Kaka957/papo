@@ -1,0 +1,79 @@
+// Funções para avisar, em tempo real, as pessoas certas sobre cada mudança.
+import { get, all, dbKind } from './db.js';
+import { emitToUsers, onConnOpen, onConnClose, isOnline, onlineUserIds } from './realtime.js';
+import { serverMemberIds, relatedUserIds, publicUser, selfUser, presenceFor } from './model.js';
+
+export async function emitServer(serverId, t, d) {
+  emitToUsers(await serverMemberIds(serverId), t, d);
+}
+
+/** Estrutura do servidor (sem dados pessoais de quem recebe). */
+export async function serverStructure(serverId) {
+  const s = await get('SELECT * FROM servers WHERE id = ?', serverId);
+  if (!s) return null;
+  return {
+    id: s.id,
+    name: s.name,
+    icon: s.icon,
+    banner: s.banner,
+    description: s.description,
+    ownerId: s.owner_id,
+    systemChannelId: s.system_channel_id,
+    permsConfig: { mod: s.perms_mod, member: s.perms_member },
+    memberCount: (await get('SELECT COUNT(*) AS c FROM members WHERE server_id = ?', s.id)).c,
+    categories: await all('SELECT id, name, position FROM categories WHERE server_id = ? ORDER BY position, id', s.id),
+    channels: await all(
+      'SELECT id, category_id AS "categoryId", type, name, topic, position FROM channels WHERE server_id = ? ORDER BY position, id',
+      s.id,
+    ),
+  };
+}
+
+export async function broadcastServerUpdate(serverId) {
+  const st = await serverStructure(serverId);
+  if (st) await emitServer(serverId, 'server_update', st);
+}
+
+export async function broadcastUser(userId) {
+  const u = await get('SELECT * FROM users WHERE id = ?', userId);
+  if (!u) return;
+  const others = (await relatedUserIds(userId)).filter((id) => id !== userId);
+  emitToUsers(others, 'user_update', publicUser(u, 0));
+  emitToUsers([userId], 'me_update', selfUser(u));
+}
+
+export async function broadcastPresence(userId) {
+  const u = await get('SELECT * FROM users WHERE id = ?', userId);
+  if (!u) return;
+  const others = (await relatedUserIds(userId)).filter((id) => id !== userId);
+  emitToUsers(others, 'presence', { userId, presence: presenceFor(u, 0) });
+  emitToUsers([userId], 'presence', { userId, presence: presenceFor(u, userId) });
+}
+
+// Papo Plus concedido/revogado pelo script de administração, ou expirado: avisa quem está online.
+const lastPlus = new Map();
+setInterval(async () => {
+  try {
+    const t = Date.now();
+    const ids = onlineUserIds();
+    if (!ids.length) return;
+    for (const row of await all(`SELECT id, plus_until FROM users WHERE id IN (${ids.map(() => '?').join(',')})`, ...ids)) {
+      const plus = row.plus_until > t;
+      if (lastPlus.has(row.id) && lastPlus.get(row.id) !== plus) await broadcastUser(row.id);
+      lastPlus.set(row.id, plus);
+    }
+    for (const id of lastPlus.keys()) if (!ids.includes(id)) lastPlus.delete(id);
+  } catch (e) { console.error('[plus]', e.message); }
+}, 15_000).unref();
+
+// Online quando abre a primeira conexão; offline alguns segundos após fechar a última.
+onConnOpen((conn, wasOnline) => {
+  if (!wasOnline) broadcastPresence(conn.userId).catch((e) => console.error('[presença]', e.message));
+});
+onConnClose((conn) => {
+  setTimeout(() => {
+    // Se o servidor já está desligando (banco fechado), não há mais ninguém para avisar.
+    if (dbKind === 'none') return;
+    if (!isOnline(conn.userId)) broadcastPresence(conn.userId).catch((e) => { if (dbKind !== 'none') console.error('[presença]', e.message); });
+  }, 3000).unref();
+});

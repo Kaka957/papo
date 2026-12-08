@@ -1,0 +1,112 @@
+# Papo em produção: PostgreSQL + aplicativo + Caddy (HTTPS automático) + coturn (chamadas).
+#
+#   cd deploy
+#   cp .env.example .env        # preencha os valores marcados com TROQUE
+#   docker compose up -d --build
+#
+# Guia completo: docs/PUBLICACAO.md
+name: papo
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "5" }   # rotação de logs
+
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-papo}
+      POSTGRES_DB: ${POSTGRES_DB:-papo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    # Sem "ports": o banco NÃO é acessível de fora, só pelos outros serviços desta rede.
+    logging: *logging
+
+  app:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: papo:latest
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy }
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-papo}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-papo}
+    volumes:
+      - papo_data:/data              # só usado com STORAGE=local
+      - downloads:/downloads         # instaladores do app desktop (compartilhado com o Caddy)
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: ["/tmp"]
+    # Sem "ports": quem recebe o tráfego da internet é o Caddy.
+    logging: *logging
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [app]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      SITE_DOMAIN: ${SITE_DOMAIN:?defina SITE_DOMAIN no .env}
+      APP_DOMAIN: ${APP_DOMAIN:?defina APP_DOMAIN no .env}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../site:/srv/site:ro
+      - downloads:/srv/downloads:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    logging: *logging
+
+  # Servidor de retransmissão (TURN/STUN) para chamadas atrás de NAT/firewall.
+  # Usa a rede do host: o coturn precisa de uma faixa grande de portas UDP.
+  coturn:
+    image: coturn/coturn:4.6
+    restart: unless-stopped
+    network_mode: host
+    command:
+      - -n
+      - --log-file=stdout
+      - --listening-port=3478
+      - --realm=${TURN_DOMAIN:?defina TURN_DOMAIN no .env}
+      - --external-ip=${TURN_PUBLIC_IP:?defina TURN_PUBLIC_IP no .env}
+      - --use-auth-secret
+      - --static-auth-secret=${TURN_SECRET:?defina TURN_SECRET no .env}
+      - --fingerprint
+      - --no-multicast-peers
+      - --no-cli
+      - --no-tlsv1
+      - --no-tlsv1_1
+      - --min-port=49160
+      - --max-port=49200
+      # Impede usar o relay para alcançar redes internas (proteção contra abuso/SSRF).
+      - --denied-peer-ip=0.0.0.0-0.255.255.255
+      - --denied-peer-ip=10.0.0.0-10.255.255.255
+      - --denied-peer-ip=100.64.0.0-100.127.255.255
+      - --denied-peer-ip=127.0.0.0-127.255.255.255
+      - --denied-peer-ip=169.254.0.0-169.254.255.255
+      - --denied-peer-ip=172.16.0.0-172.31.255.255
+      - --denied-peer-ip=192.168.0.0-192.168.255.255
+      - --total-quota=100
+      - --user-quota=12
+    logging: *logging
+
+volumes:
+  pgdata:
+  papo_data:
+  downloads:
+  caddy_data:
+  caddy_config:

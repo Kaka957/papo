@@ -1,0 +1,65 @@
+{
+  "name": "papo-desktop",
+  "productName": "Papo",
+  "version": "2.0.0",
+  "description": "Papo - plataforma de comunicação (aplicativo para Windows)",
+  "author": "Papo",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "start:local": "electron . --local",
+    "test": "node --test \"desktop/test/*.test.js\"",
+    "dist": "node scripts/build-desktop.js",
+    "dist:dir": "node scripts/build-desktop.js --dir",
+    "test:e2e": "node desktop/test/desktop.e2e.mjs"
+  },
+  "dependencies": {
+    "electron-updater": "^6.6.2"
+  },
+  "devDependencies": {
+    "electron": "^37.2.0",
+    "electron-builder": "^26.0.12",
+    "playwright-core": "^1.65.2"
+  },
+  "build": {
+    "appId": "br.papo.desktop",
+    "productName": "Papo",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "package.json",
+      "app-config.json",
+      "desktop/**/*",
+      "!desktop/test/**",
+      "build/icon.png"
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "artifactName": "Papo-Setup-${version}.exe"
+    },
+    "portable": {
+      "artifactName": "Papo-portatil-${version}.exe"
+    }
+  }
+}

@@ -1,0 +1,40 @@
+# Papo como serviço do Ubuntu (sem Docker). Instalar em /etc/systemd/system/papo.service
+#   sudo systemctl daemon-reload && sudo systemctl enable --now papo
+#   sudo journalctl -u papo -f        (logs)
+[Unit]
+Description=Papo (servidor de comunicação)
+After=network-online.target postgresql.service
+Wants=network-online.target
+Requires=postgresql.service
+
+[Service]
+Type=simple
+User=papo
+Group=papo
+WorkingDirectory=/opt/papo/papo
+EnvironmentFile=/etc/papo/papo.env
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning server/index.js
+Restart=on-failure
+RestartSec=3
+# Dá tempo de encerrar as conexões em tempo real com cuidado
+TimeoutStopSec=20
+LimitNOFILE=65536
+
+# Endurecimento: o serviço só enxerga o que precisa.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+ReadWritePaths=/var/lib/papo
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

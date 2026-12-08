@@ -1,0 +1,490 @@
+// Servidores, membros, cargos, convites, banimentos, canais e categorias.
+import crypto from 'node:crypto';
+import { get, all, run, insert, tx, marks } from '../db.js';
+import { fail, limit, limiters } from '../http.js';
+import { verifyPassword } from '../auth.js';
+import * as v from '../validate.js';
+import {
+  P, ALL_PERMS, DEFAULT_MOD_PERMS, DEFAULT_MEMBER_PERMS, ROLE_RANK, requireMember, requirePerm,
+  serializeServer, serializeMember, publicUser, serializeMessage, serverMemberIds,
+} from '../model.js';
+import { emitToUsers } from '../realtime.js';
+import { emitServer, broadcastServerUpdate } from '../events.js';
+import { claimUpload, releaseUpload } from './auth.js';
+import * as voice from '../voice.js';
+
+const MAX_SERVERS_PER_USER = 100;
+const MAX_CHANNELS = 200;
+const MAX_CATEGORIES = 50;
+
+function channelName(raw, type) {
+  if (type === 'text') {
+    const s = v.line(raw, 'Nome do canal', { min: 1, max: 100 })
+      .toLowerCase().replace(/\s+/g, '-').replace(/[^\p{L}\p{N}_-]/gu, '').replace(/-{2,}/g, '-').replace(/^-|-$/g, '');
+    if (!s) fail(400, 'Nome do canal inválido. Use letras, números, "-" e "_".');
+    return s;
+  }
+  return v.line(raw, 'Nome do canal', { min: 1, max: 100 });
+}
+
+function inviteCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+  let s = '';
+  for (let i = 0; i < 8; i++) s += chars[crypto.randomInt(chars.length)];
+  return s;
+}
+
+async function ensureCanJoinMore(userId) {
+  const n = (await get('SELECT COUNT(*) AS c FROM members WHERE user_id = ?', userId)).c;
+  if (n >= MAX_SERVERS_PER_USER) fail(400, `Você pode participar de no máximo ${MAX_SERVERS_PER_USER} servidores.`);
+}
+
+/** Mensagem de sistema "fulano entrou no servidor" no canal de boas-vindas. */
+async function systemJoinMessage(serverId, userId) {
+  const s = await get('SELECT system_channel_id FROM servers WHERE id = ?', serverId);
+  if (!s?.system_channel_id) return;
+  const ch = await get("SELECT id FROM channels WHERE id = ? AND type = 'text'", s.system_channel_id);
+  if (!ch) return;
+  const id = await insert('INSERT INTO messages (channel_id, author_id, type, content, created_at) VALUES (?,?,2,?,?)', ch.id, userId, '', Date.now());
+  await emitServer(serverId, 'message_create', await serializeMessage(await get('SELECT * FROM messages WHERE id = ?', id), 0));
+}
+
+async function removeMember(serverId, userId, reason) {
+  await run('DELETE FROM members WHERE server_id = ? AND user_id = ?', serverId, userId);
+  await run(`DELETE FROM read_states WHERE user_id = ? AND channel_id IN (SELECT id FROM channels WHERE server_id = ?)`, userId, serverId);
+  voice.kickUserFromServer(userId, serverId);
+  await emitServer(serverId, 'member_remove', { serverId, userId });
+  emitToUsers([userId], 'server_delete', { serverId, reason });
+  await broadcastServerUpdate(serverId);
+}
+
+async function memberPayload(serverId, userId) {
+  const m = await get('SELECT * FROM members WHERE server_id = ? AND user_id = ?', serverId, userId);
+  const u = await get('SELECT * FROM users WHERE id = ?', userId);
+  return m && u ? { serverId, ...serializeMember(m, u, 0) } : null;
+}
+
+export default function register(r) {
+  // ------------------------------------------------------------ servidores
+  r.post('/api/servers', async (ctx) => {
+    const b = await ctx.body();
+    const name = v.line(b.name, 'Nome do servidor', { min: 2, max: 100 });
+    const icon = v.fileId(b.icon, 'Ícone');
+    await ensureCanJoinMore(ctx.user.id);
+    if (icon) await claimUpload(icon, ctx.user.id, ['icon']);
+    const t = Date.now();
+    const sid = await tx(async () => {
+      const id = await insert(
+        'INSERT INTO servers (name, icon, owner_id, perms_mod, perms_member, created_at) VALUES (?,?,?,?,?,?)',
+        name, icon, ctx.user.id, DEFAULT_MOD_PERMS, DEFAULT_MEMBER_PERMS, t,
+      );
+      await run("INSERT INTO members (server_id, user_id, role, joined_at) VALUES (?,?,'owner',?)", id, ctx.user.id, t);
+      const catText = await insert('INSERT INTO categories (server_id, name, position) VALUES (?,?,0)', id, 'Canais de texto');
+      const catVoice = await insert('INSERT INTO categories (server_id, name, position) VALUES (?,?,1)', id, 'Canais de voz');
+      const geral = await insert("INSERT INTO channels (server_id, category_id, type, name, position, created_at) VALUES (?,?,'text','geral',0,?)", id, catText, t);
+      await run("INSERT INTO channels (server_id, category_id, type, name, position, created_at) VALUES (?,?,'voice','Geral',1,?)", id, catVoice, t);
+      await run('UPDATE servers SET system_channel_id = ? WHERE id = ?', geral, id);
+      return id;
+    });
+    const s = await get('SELECT * FROM servers WHERE id = ?', sid);
+    const payload = await serializeServer(s, { role: 'owner', user_id: ctx.user.id, nickname: null });
+    emitToUsers([ctx.user.id], 'server_create', payload);
+    return { server: payload };
+  });
+
+  r.get('/api/servers/:serverId', async (ctx) => {
+    const { server, member } = await requireMember(ctx.params.serverId, ctx.user.id);
+    return { server: await serializeServer(server, member) };
+  });
+
+  r.patch('/api/servers/:serverId', async (ctx) => {
+    const { server } = await requirePerm(ctx.params.serverId, ctx.user.id, P.MANAGE_SERVER);
+    const b = await ctx.body();
+    const sets = [];
+    const vals = [];
+    const old = [];
+    if ('name' in b) { sets.push('name = ?'); vals.push(v.line(b.name, 'Nome do servidor', { min: 2, max: 100 })); }
+    if ('description' in b) { sets.push('description = ?'); vals.push(v.text(b.description, 'Descrição', { max: 300 })); }
+    if ('systemChannelId' in b) {
+      const cid = v.optId(b.systemChannelId, 'Canal do sistema');
+      if (cid && !await get("SELECT 1 FROM channels WHERE id = ? AND server_id = ? AND type = 'text'", cid, server.id)) fail(400, 'Canal inválido.');
+      sets.push('system_channel_id = ?'); vals.push(cid);
+    }
+    for (const [field, kind, label] of [['icon', 'icon', 'Ícone'], ['banner', 'banner', 'Banner']]) {
+      if (!(field in b)) continue;
+      const fid = v.fileId(b[field], label);
+      if (fid === server[field]) continue;
+      if (fid) await claimUpload(fid, ctx.user.id, [kind]);
+      sets.push(`${field} = ?`); vals.push(fid);
+      old.push(server[field]);
+    }
+    if (sets.length) {
+      await run(`UPDATE servers SET ${sets.join(', ')} WHERE id = ?`, ...vals, server.id);
+      for (const f of old) await releaseUpload(f);
+      await broadcastServerUpdate(server.id);
+    }
+    return { ok: true };
+  });
+
+  r.delete('/api/servers/:serverId', async (ctx) => {
+    const { server, member } = await requireMember(ctx.params.serverId, ctx.user.id);
+    if (member.role !== 'owner') fail(403, 'Só o dono pode excluir o servidor.');
+    const b = await ctx.body();
+    if (typeof b.password !== 'string' || !(await verifyPassword(b.password, ctx.user.pass_hash))) fail(403, 'Senha incorreta.');
+    const audience = await serverMemberIds(server.id);
+    for (const c of await all("SELECT id FROM channels WHERE server_id = ? AND type = 'voice'", server.id)) voice.kickFromChannel(c.id);
+    await run('DELETE FROM servers WHERE id = ?', server.id);
+    await releaseUpload(server.icon);
+    await releaseUpload(server.banner);
+    emitToUsers(audience, 'server_delete', { serverId: server.id, reason: 'deleted' });
+    return { ok: true };
+  });
+
+  r.post('/api/servers/:serverId/leave', async (ctx) => {
+    const { server, member } = await requireMember(ctx.params.serverId, ctx.user.id);
+    if (member.role === 'owner') fail(400, 'Você é o dono. Transfira a propriedade ou exclua o servidor.');
+    await removeMember(server.id, ctx.user.id, 'left');
+    return { ok: true };
+  });
+
+  r.post('/api/servers/:serverId/transfer', async (ctx) => {
+    const { server, member } = await requireMember(ctx.params.serverId, ctx.user.id);
+    if (member.role !== 'owner') fail(403, 'Só o dono pode transferir o servidor.');
+    const b = await ctx.body();
+    if (typeof b.password !== 'string' || !(await verifyPassword(b.password, ctx.user.pass_hash))) fail(403, 'Senha incorreta.');
+    const target = v.id(b.userId, 'Membro');
+    if (target === ctx.user.id) fail(400, 'Você já é o dono.');
+    if (!await get('SELECT 1 FROM members WHERE server_id = ? AND user_id = ?', server.id, target)) fail(404, 'Membro não encontrado.');
+    await tx(async () => {
+      await run('UPDATE servers SET owner_id = ? WHERE id = ?', target, server.id);
+      await run("UPDATE members SET role = 'owner' WHERE server_id = ? AND user_id = ?", server.id, target);
+      await run("UPDATE members SET role = 'mod' WHERE server_id = ? AND user_id = ?", server.id, ctx.user.id);
+    });
+    await emitServer(server.id, 'member_update', await memberPayload(server.id, target));
+    await emitServer(server.id, 'member_update', await memberPayload(server.id, ctx.user.id));
+    await broadcastServerUpdate(server.id);
+    return { ok: true };
+  });
+
+  // ---------------------------------------------------------------- membros
+  r.get('/api/servers/:serverId/members', async (ctx) => {
+    await requireMember(ctx.params.serverId, ctx.user.id);
+    const rows = await all(
+      'SELECT m.user_id, m.role, m.nickname, m.joined_at, u.* FROM members m JOIN users u ON u.id = m.user_id WHERE m.server_id = ?',
+      ctx.params.serverId,
+    );
+    return {
+      members: rows.map((row) => serializeMember(
+        { user_id: row.user_id, role: row.role, nickname: row.nickname, joined_at: row.joined_at },
+        row, ctx.user.id,
+      )),
+    };
+  });
+
+  r.patch('/api/servers/:serverId/members/me', async (ctx) => {
+    const { server } = await requireMember(ctx.params.serverId, ctx.user.id);
+    const b = await ctx.body();
+    const nick = v.line(b.nickname, 'Apelido', { max: 32 }) || null;
+    await run('UPDATE members SET nickname = ? WHERE server_id = ? AND user_id = ?', nick, server.id, ctx.user.id);
+    await emitServer(server.id, 'member_update', await memberPayload(server.id, ctx.user.id));
+    return { ok: true };
+  });
+
+  // Alterar cargo (só o dono). role: 'mod' | 'member'
+  r.patch('/api/servers/:serverId/members/:userId', async (ctx) => {
+    const { server, member } = await requireMember(ctx.params.serverId, ctx.user.id);
+    if (member.role !== 'owner') fail(403, 'Só o dono pode alterar cargos.');
+    const b = await ctx.body();
+    if (!['mod', 'member'].includes(b.role)) fail(400, 'Cargo inválido.');
+    const target = await get('SELECT * FROM members WHERE server_id = ? AND user_id = ?', server.id, ctx.params.userId);
+    if (!target) fail(404, 'Membro não encontrado.');
+    if (target.role === 'owner') fail(400, 'Não é possível alterar o cargo do dono.');
+    await run('UPDATE members SET role = ? WHERE server_id = ? AND user_id = ?', b.role, server.id, target.user_id);
+    await emitServer(server.id, 'member_update', await memberPayload(server.id, target.user_id));
+    return { ok: true };
+  });
+
+  // Expulsar
+  r.delete('/api/servers/:serverId/members/:userId', async (ctx) => {
+    const { server, member } = await requirePerm(ctx.params.serverId, ctx.user.id, P.KICK);
+    const target = await get('SELECT * FROM members WHERE server_id = ? AND user_id = ?', server.id, ctx.params.userId);
+    if (!target) fail(404, 'Membro não encontrado.');
+    if (target.user_id === ctx.user.id) fail(400, 'Use "Sair do servidor".');
+    if (ROLE_RANK[target.role] >= ROLE_RANK[member.role]) fail(403, 'Você não pode expulsar alguém com cargo igual ou superior ao seu.');
+    await removeMember(server.id, target.user_id, 'kick');
+    return { ok: true };
+  });
+
+  // ------------------------------------------------------------ banimentos
+  r.get('/api/servers/:serverId/bans', async (ctx) => {
+    await requirePerm(ctx.params.serverId, ctx.user.id, P.BAN);
+    const rows = await all(
+      'SELECT b.user_id, b.reason, b.created_at AS ban_at, u.* FROM bans b JOIN users u ON u.id = b.user_id WHERE b.server_id = ? ORDER BY b.created_at DESC',
+      ctx.params.serverId,
+    );
+    return { bans: rows.map((row) => ({ userId: row.user_id, reason: row.reason, createdAt: row.ban_at, user: publicUser(row, ctx.user.id) })) };
+  });
+
+  r.post('/api/servers/:serverId/bans', async (ctx) => {
+    const { server, member } = await requirePerm(ctx.params.serverId, ctx.user.id, P.BAN);
+    const b = await ctx.body();
+    const targetId = v.id(b.userId, 'Usuário');
+    const reason = v.line(b.reason, 'Motivo', { max: 300 });
+    const deleteHours = [0, 1, 24, 168].includes(b.deleteHours) ? b.deleteHours : 0;
+    if (targetId === ctx.user.id) fail(400, 'Você não pode banir a si mesmo.');
+    if (!await get('SELECT 1 FROM users WHERE id = ?', targetId)) fail(404, 'Usuário não encontrado.');
+    const target = await get('SELECT * FROM members WHERE server_id = ? AND user_id = ?', server.id, targetId);
+    if (!target) fail(404, 'Membro não encontrado.');
+    if (ROLE_RANK[target.role] >= ROLE_RANK[member.role]) fail(403, 'Você não pode banir alguém com cargo igual ou superior ao seu.');
+    let deleted = [];
+    await tx(async () => {
+      await run(`INSERT INTO bans (server_id, user_id, reason, banned_by, created_at) VALUES (?,?,?,?,?)
+        ON CONFLICT (server_id, user_id) DO UPDATE SET reason = EXCLUDED.reason, banned_by = EXCLUDED.banned_by, created_at = EXCLUDED.created_at`,
+        server.id, targetId, reason, ctx.user.id, Date.now());
+      if (deleteHours) {
+        deleted = await all(
+          `SELECT id, channel_id FROM messages WHERE author_id = ? AND created_at > ? AND channel_id IN (SELECT id FROM channels WHERE server_id = ?)`,
+          targetId, Date.now() - deleteHours * 3600_000, server.id,
+        );
+        if (deleted.length) await run(`DELETE FROM messages WHERE id IN (${marks(deleted)})`, ...deleted.map((m) => m.id));
+      }
+    });
+    await removeMember(server.id, targetId, 'ban');
+    for (const m of deleted) await emitServer(server.id, 'message_delete', { id: m.id, channelId: m.channel_id });
+    return { ok: true };
+  });
+
+  r.delete('/api/servers/:serverId/bans/:userId', async (ctx) => {
+    const { server } = await requirePerm(ctx.params.serverId, ctx.user.id, P.BAN);
+    await run('DELETE FROM bans WHERE server_id = ? AND user_id = ?', server.id, ctx.params.userId);
+    return { ok: true };
+  });
+
+  // ---------------------------------------------------------------- cargos
+  r.patch('/api/servers/:serverId/roles', async (ctx) => {
+    const { server, member } = await requireMember(ctx.params.serverId, ctx.user.id);
+    if (member.role !== 'owner') fail(403, 'Só o dono pode alterar as permissões dos cargos.');
+    const b = await ctx.body();
+    const mod = Number.isInteger(b.mod) ? b.mod & ALL_PERMS : server.perms_mod;
+    const mem = Number.isInteger(b.member) ? b.member & ALL_PERMS : server.perms_member;
+    await run('UPDATE servers SET perms_mod = ?, perms_member = ? WHERE id = ?', mod, mem, server.id);
+    await broadcastServerUpdate(server.id);
+    return { ok: true };
+  });
+
+  // --------------------------------------------------------------- convites
+  r.post('/api/servers/:serverId/invites', async (ctx) => {
+    const { server } = await requirePerm(ctx.params.serverId, ctx.user.id, P.CREATE_INVITE);
+    limit(limiters.invite, 'inv:' + ctx.user.id);
+    const b = await ctx.body();
+    const maxUses = [0, 1, 5, 10, 25, 50, 100].includes(b.maxUses) ? b.maxUses : 0;
+    const expiresIn = [0, 1800, 3600, 21600, 43200, 86400, 604800].includes(b.expiresIn) ? b.expiresIn : 604800;
+    const count = (await get('SELECT COUNT(*) AS c FROM invites WHERE server_id = ?', server.id)).c;
+    if (count >= 500) fail(400, 'Limite de convites atingido. Revogue alguns antigos.');
+    const t = Date.now();
+    let code;
+    for (let i = 0; i < 5; i++) {
+      code = inviteCode();
+      if (!await get('SELECT 1 FROM invites WHERE code = ?', code)) break;
+    }
+    await run('INSERT INTO invites (code, server_id, creator_id, created_at, expires_at, max_uses) VALUES (?,?,?,?,?,?)',
+      code, server.id, ctx.user.id, t, expiresIn ? t + expiresIn * 1000 : 0, maxUses);
+    return { invite: { code, expiresAt: expiresIn ? t + expiresIn * 1000 : 0, maxUses, uses: 0 } };
+  });
+
+  r.get('/api/servers/:serverId/invites', async (ctx) => {
+    await requirePerm(ctx.params.serverId, ctx.user.id, P.MANAGE_SERVER);
+    const t = Date.now();
+    await run('DELETE FROM invites WHERE server_id = ? AND expires_at != 0 AND expires_at < ?', ctx.params.serverId, t);
+    const rows = await all(
+      'SELECT i.*, u.username, u.display_name FROM invites i LEFT JOIN users u ON u.id = i.creator_id WHERE i.server_id = ? ORDER BY i.created_at DESC',
+      ctx.params.serverId,
+    );
+    return {
+      invites: rows.map((i) => ({
+        code: i.code, uses: i.uses, maxUses: i.max_uses, expiresAt: i.expires_at, createdAt: i.created_at,
+        creator: i.creator_id ? { id: i.creator_id, username: i.username, displayName: i.display_name } : null,
+      })),
+    };
+  });
+
+  r.delete('/api/invites/:code', async (ctx) => {
+    const inv = await get('SELECT * FROM invites WHERE code = ?', ctx.params.code);
+    if (!inv) fail(404, 'Convite não encontrado.');
+    const ctxm = await requireMember(inv.server_id, ctx.user.id);
+    if (!(ctxm.perms & P.MANAGE_SERVER) && inv.creator_id !== ctx.user.id) fail(403, 'Você não tem permissão para isso.');
+    await run('DELETE FROM invites WHERE code = ?', inv.code);
+    return { ok: true };
+  });
+
+  async function validInvite(code) {
+    const inv = await get('SELECT * FROM invites WHERE code = ?', code);
+    const t = Date.now();
+    if (!inv || (inv.expires_at && inv.expires_at < t) || (inv.max_uses && inv.uses >= inv.max_uses)) {
+      fail(404, 'Convite inválido ou expirado.');
+    }
+    return inv;
+  }
+
+  r.get('/api/invites/:code', async (ctx) => {
+    limit(limiters.invite, 'invlook:' + ctx.user.id, 'Muitas consultas de convite. Aguarde.');
+    const inv = await validInvite(ctx.params.code);
+    const s = await get('SELECT * FROM servers WHERE id = ?', inv.server_id);
+    const memberCount = (await get('SELECT COUNT(*) AS c FROM members WHERE server_id = ?', s.id)).c;
+    const onlineHint = null;
+    return {
+      invite: {
+        code: inv.code, expiresAt: inv.expires_at,
+        server: { id: s.id, name: s.name, icon: s.icon, banner: s.banner, description: s.description, memberCount, onlineHint },
+        alreadyMember: !!await get('SELECT 1 FROM members WHERE server_id = ? AND user_id = ?', s.id, ctx.user.id),
+      },
+    };
+  });
+
+  r.post('/api/invites/:code', async (ctx) => {
+    limit(limiters.invite, 'invjoin:' + ctx.user.id, 'Muitas tentativas. Aguarde.');
+    const inv = await validInvite(ctx.params.code);
+    const sid = inv.server_id;
+    const existing = await get('SELECT * FROM members WHERE server_id = ? AND user_id = ?', sid, ctx.user.id);
+    if (!existing) {
+      if (await get('SELECT 1 FROM bans WHERE server_id = ? AND user_id = ?', sid, ctx.user.id)) fail(403, 'Você foi banido deste servidor.');
+      await ensureCanJoinMore(ctx.user.id);
+      // Atômico: o limite de usos/validade é conferido no próprio UPDATE, então dois pedidos
+      // simultâneos não passam do limite; se algo falhar, a entrada no servidor é desfeita.
+      const joined = await tx(async () => {
+        const ins = await run("INSERT INTO members (server_id, user_id, role, joined_at) VALUES (?,?,'member',?) ON CONFLICT DO NOTHING", sid, ctx.user.id, Date.now());
+        if (!ins.changes) return false; // já era membro (pedido duplicado)
+        const claimed = await get(
+          'UPDATE invites SET uses = uses + 1 WHERE code = ? AND (max_uses = 0 OR uses < max_uses) AND (expires_at = 0 OR expires_at > ?) RETURNING code',
+          inv.code, Date.now(),
+        );
+        if (!claimed) fail(404, 'Convite inválido ou expirado.');
+        return true;
+      });
+      if (joined) {
+        await emitServer(sid, 'member_add', await memberPayload(sid, ctx.user.id));
+        await broadcastServerUpdate(sid);
+        await systemJoinMessage(sid, ctx.user.id);
+      }
+    }
+    const s = await get('SELECT * FROM servers WHERE id = ?', sid);
+    const m = await get('SELECT * FROM members WHERE server_id = ? AND user_id = ?', sid, ctx.user.id);
+    const payload = await serializeServer(s, m);
+    if (!existing) emitToUsers([ctx.user.id], 'server_create', payload);
+    return { server: payload };
+  });
+
+  // ------------------------------------------------------- canais e categorias
+  r.post('/api/servers/:serverId/channels', async (ctx) => {
+    const { server } = await requirePerm(ctx.params.serverId, ctx.user.id, P.MANAGE_CHANNELS);
+    const b = await ctx.body();
+    const type = b.type === 'voice' ? 'voice' : b.type === 'text' ? 'text' : fail(400, 'Tipo de canal inválido.');
+    const name = channelName(b.name, type);
+    const topic = type === 'text' ? v.text(b.topic, 'Tópico', { max: 1024 }) : '';
+    const categoryId = v.optId(b.categoryId, 'Categoria');
+    if (categoryId && !await get('SELECT 1 FROM categories WHERE id = ? AND server_id = ?', categoryId, server.id)) fail(400, 'Categoria inválida.');
+    if ((await get('SELECT COUNT(*) AS c FROM channels WHERE server_id = ?', server.id)).c >= MAX_CHANNELS) fail(400, 'Limite de canais atingido.');
+    const pos = (await get('SELECT COALESCE(MAX(position), -1) + 1 AS p FROM channels WHERE server_id = ?', server.id)).p;
+    const id = await insert(
+      'INSERT INTO channels (server_id, category_id, type, name, topic, position, created_at) VALUES (?,?,?,?,?,?,?)',
+      server.id, categoryId, type, name, topic, pos, Date.now(),
+    );
+    await broadcastServerUpdate(server.id);
+    return { channel: { id, categoryId, type, name, topic, position: pos } };
+  });
+
+  async function serverChannel(channelId, userId) {
+    const ch = await get("SELECT * FROM channels WHERE id = ? AND type != 'dm'", channelId);
+    if (!ch) fail(404, 'Canal não encontrado.');
+    await requirePerm(ch.server_id, userId, P.MANAGE_CHANNELS);
+    return ch;
+  }
+
+  r.patch('/api/channels/:channelId', async (ctx) => {
+    const ch = await serverChannel(ctx.params.channelId, ctx.user.id);
+    const b = await ctx.body();
+    const sets = [];
+    const vals = [];
+    if ('name' in b) { sets.push('name = ?'); vals.push(channelName(b.name, ch.type)); }
+    if ('topic' in b && ch.type === 'text') { sets.push('topic = ?'); vals.push(v.text(b.topic, 'Tópico', { max: 1024 })); }
+    if ('categoryId' in b) {
+      const cid = v.optId(b.categoryId, 'Categoria');
+      if (cid && !await get('SELECT 1 FROM categories WHERE id = ? AND server_id = ?', cid, ch.server_id)) fail(400, 'Categoria inválida.');
+      sets.push('category_id = ?'); vals.push(cid);
+    }
+    if (sets.length) {
+      await run(`UPDATE channels SET ${sets.join(', ')} WHERE id = ?`, ...vals, ch.id);
+      await broadcastServerUpdate(ch.server_id);
+    }
+    return { ok: true };
+  });
+
+  r.delete('/api/channels/:channelId', async (ctx) => {
+    const ch = await serverChannel(ctx.params.channelId, ctx.user.id);
+    if (ch.type === 'voice') voice.kickFromChannel(ch.id);
+    await tx(async () => {
+      await run('UPDATE servers SET system_channel_id = NULL WHERE id = ? AND system_channel_id = ?', ch.server_id, ch.id);
+      await run('DELETE FROM channels WHERE id = ?', ch.id);
+    });
+    await broadcastServerUpdate(ch.server_id);
+    return { ok: true };
+  });
+
+  r.post('/api/servers/:serverId/categories', async (ctx) => {
+    const { server } = await requirePerm(ctx.params.serverId, ctx.user.id, P.MANAGE_CHANNELS);
+    const b = await ctx.body();
+    const name = v.line(b.name, 'Nome da categoria', { min: 1, max: 100 });
+    if ((await get('SELECT COUNT(*) AS c FROM categories WHERE server_id = ?', server.id)).c >= MAX_CATEGORIES) fail(400, 'Limite de categorias atingido.');
+    const pos = (await get('SELECT COALESCE(MAX(position), -1) + 1 AS p FROM categories WHERE server_id = ?', server.id)).p;
+    const id = await insert('INSERT INTO categories (server_id, name, position) VALUES (?,?,?)', server.id, name, pos);
+    await broadcastServerUpdate(server.id);
+    return { category: { id, name, position: pos } };
+  });
+
+  async function serverCategory(categoryId, userId) {
+    const c = await get('SELECT * FROM categories WHERE id = ?', categoryId);
+    if (!c) fail(404, 'Categoria não encontrada.');
+    await requirePerm(c.server_id, userId, P.MANAGE_CHANNELS);
+    return c;
+  }
+
+  r.patch('/api/categories/:categoryId', async (ctx) => {
+    const c = await serverCategory(ctx.params.categoryId, ctx.user.id);
+    const b = await ctx.body();
+    await run('UPDATE categories SET name = ? WHERE id = ?', v.line(b.name, 'Nome da categoria', { min: 1, max: 100 }), c.id);
+    await broadcastServerUpdate(c.server_id);
+    return { ok: true };
+  });
+
+  r.delete('/api/categories/:categoryId', async (ctx) => {
+    const c = await serverCategory(ctx.params.categoryId, ctx.user.id);
+    await run('DELETE FROM categories WHERE id = ?', c.id); // canais ficam "sem categoria"
+    await broadcastServerUpdate(c.server_id);
+    return { ok: true };
+  });
+
+  // Reordenar: { categories: [id, ...], channels: [{ id, categoryId }, ...] } na ordem desejada.
+  r.put('/api/servers/:serverId/layout', async (ctx) => {
+    const { server } = await requirePerm(ctx.params.serverId, ctx.user.id, P.MANAGE_CHANNELS);
+    const b = await ctx.body();
+    const cats = (await all('SELECT id FROM categories WHERE server_id = ?', server.id)).map((c) => c.id);
+    const chans = (await all('SELECT id FROM channels WHERE server_id = ?', server.id)).map((c) => c.id);
+    const catSet = new Set(cats);
+    const chanSet = new Set(chans);
+    const catOrder = Array.isArray(b.categories) ? b.categories : [];
+    const chanOrder = Array.isArray(b.channels) ? b.channels : [];
+    if (catOrder.length !== cats.length || new Set(catOrder).size !== cats.length || !catOrder.every((id) => catSet.has(id))) {
+      fail(400, 'Lista de categorias inválida.');
+    }
+    if (chanOrder.length !== chans.length || new Set(chanOrder.map((c) => c?.id)).size !== chans.length
+      || !chanOrder.every((c) => c && chanSet.has(c.id) && (c.categoryId == null || catSet.has(c.categoryId)))) {
+      fail(400, 'Lista de canais inválida.');
+    }
+    await tx(async () => {
+      for (const [i, id] of catOrder.entries()) await run('UPDATE categories SET position = ? WHERE id = ?', i, id);
+      for (const [i, c] of chanOrder.entries()) await run('UPDATE channels SET position = ?, category_id = ? WHERE id = ?', i, c.categoryId ?? null, c.id);
+    });
+    await broadcastServerUpdate(server.id);
+    return { ok: true };
+  });
+}

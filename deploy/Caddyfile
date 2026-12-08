@@ -1,0 +1,57 @@
+# Caddy: HTTPS automático (Let's Encrypt), proxy do app e site institucional.
+# Variáveis vêm do docker-compose.yml (SITE_DOMAIN, APP_DOMAIN, ACME_EMAIL).
+{
+	email {$ACME_EMAIL}
+}
+
+# ----------------------------------------------------------------- aplicativo e API
+{$APP_DOMAIN} {
+	encode zstd gzip
+
+	# Uploads de até 50 MB (Papo Plus) + folga. O app aplica os limites por tipo de conta.
+	request_body {
+		max_size 60MB
+	}
+
+	# flush_interval -1: a conexão em tempo real (SSE) não pode ser acumulada em buffer.
+	reverse_proxy app:3000 {
+		flush_interval -1
+		transport http {
+			read_timeout 0
+			response_header_timeout 60s
+		}
+	}
+	# O próprio app define CSP, HSTS e demais cabeçalhos de segurança.
+}
+
+# ----------------------------------------------------------------------- site institucional
+{$SITE_DOMAIN}, www.{$SITE_DOMAIN} {
+	encode zstd gzip
+	root * /srv/site
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		Content-Security-Policy "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+	}
+
+	# Instaladores e latest.json/latest.yml (publicados por scripts/publicar-instalador.js)
+	handle_path /downloads/* {
+		root * /srv/downloads
+		@meta path *.json *.yml
+		header @meta Cache-Control "no-cache"
+		file_server
+	}
+
+	handle {
+		file_server
+	}
+
+	handle_errors {
+		rewrite * /404.html
+		file_server
+	}
+}

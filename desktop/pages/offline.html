@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Papo</title>
+  <link rel="stylesheet" href="pages.css">
+</head>
+<body>
+  <main class="card">
+    <img src="logo.svg" alt="" width="64" height="64">
+    <h1>Não foi possível conectar</h1>
+    <p class="muted">O Papo não conseguiu falar com o servidor <strong id="server"></strong>.</p>
+    <p id="reason" class="small muted"></p>
+    <p class="small muted">Confira sua internet. Se o problema continuar, o servidor pode estar em manutenção.</p>
+    <div class="row">
+      <button id="retry" type="button">Tentar de novo</button>
+      <button id="change" class="secondary" type="button" hidden>Trocar servidor</button>
+    </div>
+    <button id="quit" class="link" type="button">Sair</button>
+  </main>
+  <script src="offline.js"></script>
+</body>
+</html>
