@@ -15,16 +15,20 @@ const svg = (body, defs = '') => `<svg xmlns="http://www.w3.org/2000/svg" viewBo
 const grad = (id, a, b) => `<linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient>`;
 
 // ---------------------------------------------------------------- logo
-fs.writeFileSync(path.join(IMG, 'logo.svg'), svg(
-  `<path d="${BUBBLE}" fill="url(#g)"/><circle cx="21" cy="28.5" r="4.2" fill="#fff"/><circle cx="32" cy="28.5" r="4.2" fill="#fff"/><circle cx="43" cy="28.5" r="4.2" fill="#fff"/>`,
-  grad('g', '#4f8cff', '#8b5cf6'),
-));
+// Balão quadrado arredondado com a ponta embaixo à direita e um rostinho que "fala" (desenho próprio do Papo).
+const LOGO_BUBBLE = 'M20 6H44A12 12 0 0 1 56 18V60.6L43.3 49.4L44.7 54.5H17A9 9 0 0 1 8 45.5V18A12 12 0 0 1 20 6Z';
+const logoFace = (c) => `<circle cx="32" cy="29" r="15" fill="#fff"/><ellipse cx="26.5" cy="26" rx="2.3" ry="3.1" fill="${c}"/><ellipse cx="37.5" cy="26" rx="2.3" ry="3.1" fill="${c}"/><path d="M25.5 33.5Q32 42 38.5 33.5Z" fill="${c}" stroke="${c}" stroke-width="1.6" stroke-linejoin="round"/>`;
+// Índigo do PAPO (mesma cor de destaque do site e do aplicativo).
+const BRAND = '#6b62f6';
+// logo índigo (sobre fundo claro/escuro) e versão branca (sobre fundo índigo)
+fs.writeFileSync(path.join(IMG, 'logo.svg'), svg(`<path d="${LOGO_BUBBLE}" fill="${BRAND}"/>${logoFace(BRAND).replace('r="15" fill="#fff"', 'r="15" fill="#fff"')}`));
+fs.writeFileSync(path.join(IMG, 'logo-white.svg'), svg(`<path d="${LOGO_BUBBLE}" fill="#fff"/><circle cx="32" cy="29" r="15" fill="${BRAND}"/><ellipse cx="26.5" cy="26" rx="2.3" ry="3.1" fill="#fff"/><ellipse cx="37.5" cy="26" rx="2.3" ry="3.1" fill="#fff"/><path d="M25.5 33.5Q32 42 38.5 33.5Z" fill="#fff" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/>`));
 
-// ---------------------------------------------------------------- avatares padrão
-const AV = ['#5b6cf9', '#8b5cf6', '#22a565', '#e8823a', '#e04a5f'];
+// ---------------------------------------------------------------- avatares padrão (paleta do PAPO)
+const AV = ['#6b62f6', '#596079', '#1f9e6a', '#d08a22', '#d94a62'];
 AV.forEach((c, i) => {
   fs.writeFileSync(path.join(IMG, `avatar-${i}.svg`), svg(
-    `<rect width="64" height="64" fill="${c}"/><g transform="translate(14 15) scale(.56)"><path d="${BUBBLE}" fill="#fff"/><circle cx="21" cy="28.5" r="4.4" fill="${c}"/><circle cx="32" cy="28.5" r="4.4" fill="${c}"/><circle cx="43" cy="28.5" r="4.4" fill="${c}"/></g>`,
+    `<rect width="64" height="64" fill="${c}"/><g transform="translate(14 15) scale(.56)"><path d="${LOGO_BUBBLE}" fill="#fff"/><circle cx="32" cy="29" r="15" fill="${c}"/><ellipse cx="26.5" cy="26" rx="2.3" ry="3.1" fill="#fff"/><ellipse cx="37.5" cy="26" rx="2.3" ry="3.1" fill="#fff"/><path d="M25.5 33.5Q32 42 38.5 33.5Z" fill="#fff" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></g>`,
   ));
 });
 

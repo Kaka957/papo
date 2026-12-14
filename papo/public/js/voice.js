@@ -4,7 +4,7 @@
 import { h, icon, iconBtn, clear } from './dom.js';
 import { S, emit, nameOf, findChannel, userColor, myVoiceChannel } from './state.js';
 import { POST, getConnId } from './api.js';
-import { toast, toastError, avatarEl, modal } from './ui.js';
+import { toast, toastError, avatarEl, modal, contextMenu, popout } from './ui.js';
 import { sounds, startRinging, stopRinging } from './sounds.js';
 
 const PREF_KEY = 'papo.voice';
@@ -29,20 +29,21 @@ export const currentRoom = () => session?.channelId ?? null;
 export function setStage(el) { stageEl = el; renderCallStage(); }
 
 // ===================================================================== mídia local
-function micConstraints() {
+function micConstraints(channelId = null) {
+  const ch = channelId ? findChannel(channelId)?.channel : null;
   return {
     audio: {
       deviceId: prefs.inputId ? { exact: prefs.inputId } : undefined,
       echoCancellation: prefs.echoCancellation !== false,
-      noiseSuppression: prefs.noiseSuppression !== false,
+      noiseSuppression: ch?.noiseCancellation === false ? false : prefs.noiseSuppression !== false,
       autoGainControl: prefs.autoGainControl !== false,
     },
     video: false,
   };
 }
-async function getMic() {
+async function getMic(channelId = null) {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('Este navegador não permite usar o microfone (é preciso HTTPS ou localhost).');
-  return navigator.mediaDevices.getUserMedia(micConstraints());
+  return navigator.mediaDevices.getUserMedia(micConstraints(channelId));
 }
 async function getCam() {
   return navigator.mediaDevices.getUserMedia({
@@ -57,7 +58,51 @@ function applyMicEnabled() {
 }
 function applyDeafen() {
   if (!session) return;
-  for (const p of session.peers.values()) for (const a of p.audioEls.values()) a.muted = prefs.deafened;
+  for (const p of session.peers.values()) applyPeerAudio(p);
+}
+
+// ===================================================================== volume de cada pessoa (só neste aparelho)
+// Ajusta o elemento de áudio de cada participante aqui: ninguém mais ouve diferente e nada vai para o servidor.
+// Lembrado entre chamadas (por pessoa). Vai de 0% a 100% (o navegador não permite passar de 100% sem trocar o
+// caminho do áudio, o que atrapalharia a escolha do dispositivo de saída).
+const VOL_KEY = 'papo.voice.volumes';
+const volumes = (() => { try { return JSON.parse(localStorage.getItem(VOL_KEY) || '{}') || {}; } catch { return {}; } })();
+const saveVolumes = () => { try { localStorage.setItem(VOL_KEY, JSON.stringify(volumes)); } catch { /* armazenamento indisponível */ } };
+export function userVolume(uid) { const v = Number(volumes[uid]?.v); return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 1; }
+export const userMutedLocally = (uid) => !!volumes[uid]?.m;
+function applyPeerAudio(peer) {
+  for (const a of peer.audioEls.values()) {
+    a.volume = userVolume(peer.userId);
+    a.muted = prefs.deafened || userMutedLocally(peer.userId);
+  }
+}
+function storeVolume(uid, patch) {
+  const next = { ...volumes[uid], ...patch };
+  if ((next.v == null || next.v === 1) && !next.m) delete volumes[uid]; else volumes[uid] = next;
+  saveVolumes();
+  const p = session?.peers.get(uid);
+  if (p) applyPeerAudio(p);
+}
+export function setUserVolume(uid, v) { storeVolume(uid, { v: Math.round(Math.min(1, Math.max(0, Number(v) || 0)) * 100) / 100 }); }
+export function setUserMutedLocally(uid, m) { storeVolume(uid, { m: !!m }); renderCallStage(); emit('voice'); }
+
+/** Janela de volume de uma pessoa (âncora: elemento ou {x, y}). */
+export function openVolumeMenu(uid, anchor) {
+  const name = nameOf(uid);
+  const value = h('span', { class: 'vol-value' });
+  const range = h('input', { type: 'range', min: 0, max: 100, step: 1, value: Math.round(userVolume(uid) * 100), class: 'vol-range', attrs: { 'aria-label': 'Volume de ' + name, 'data-testid': 'user-volume' } });
+  const mute = h('input', { type: 'checkbox', checked: userMutedLocally(uid), attrs: { 'data-testid': 'user-local-mute' } });
+  const paint = () => { value.textContent = range.value + '%'; range.style.setProperty('--fill', range.value + '%'); };
+  range.addEventListener('input', () => { setUserVolume(uid, range.value / 100); paint(); });
+  mute.addEventListener('change', () => setUserMutedLocally(uid, mute.checked));
+  paint();
+  popout(anchor, h('div', { class: 'vol-menu' },
+    h('div', { class: 'vol-head' }, avatarEl(S.users.get(uid), 32), h('div', { class: 'vol-who' }, h('strong', { class: 'ellipsis', text: name }), h('span', { class: 'muted small', text: 'Só muda o que você ouve.' }))),
+    h('div', { class: 'vol-row' }, h('span', { class: 'label', text: 'Volume' }), value),
+    range,
+    h('label', { class: 'check' }, mute, h('span', { text: 'Silenciar para mim' })),
+    h('button', { class: 'btn link small vol-reset', type: 'button', text: 'Voltar ao padrão (100%)', on: { click: () => { setUserVolume(uid, 1); setUserMutedLocally(uid, false); range.value = 100; mute.checked = false; paint(); } } })),
+  { placement: 'bottom', cls: 'vol-pop' });
 }
 
 // ===================================================================== entrar / sair
@@ -71,10 +116,10 @@ export async function joinChannel(channelId, { video = false } = {}) {
   stopRinging();
   closeRingModal();
   let mic = null;
-  try { mic = await getMic(); } catch (e) {
+  try { mic = await getMic(channelId); } catch (e) {
     toast(`Sem acesso ao microfone (${e.name === 'NotAllowedError' ? 'permissão negada' : e.message}). Você entrou só para ouvir.`, 'error', 6000);
   }
-  session = { channelId, peers: new Map(), mic, cam: null, screen: null, iceServers: S.iceServers, screenLimits: S.limits.screen, sendQueue: Promise.resolve(), joining: true };
+  session = { channelId, peers: new Map(), mic, cam: null, screen: null, iceServers: S.iceServers, screenLimits: S.limits.screen, audioLimits: { bitrate: findChannel(channelId)?.channel?.audioBitrate || 64000 }, sendQueue: Promise.resolve(), joining: true };
   applyMicEnabled();
   watchLevel(S.me.id, mic);
   renderAll();
@@ -84,6 +129,7 @@ export async function joinChannel(channelId, { video = false } = {}) {
     session.joining = false;
     session.iceServers = res.iceServers || [];
     session.screenLimits = res.screen || session.screenLimits;
+    session.audioLimits = res.audio || session.audioLimits;
     setRoomStates(channelId, res.participants);
     for (const p of res.participants) if (p.userId !== S.me.id && !session.peers.has(p.userId)) createPeer(p.userId, true);
     if (soundOn()) sounds.join();
@@ -188,7 +234,17 @@ function addLocalTracks(peer) {
   peer.tracksAdded = true;
   const pc = peer.pc;
   const mic = session.mic?.getAudioTracks()[0];
-  if (mic) peer.senders.mic = pc.addTrack(mic, session.mic);
+  if (mic) {
+    peer.senders.mic = pc.addTrack(mic, session.mic);
+    if (session.audioLimits?.codec === 'opus') {
+      try {
+        const transceiver = pc.getTransceivers().find((t) => t.sender === peer.senders.mic);
+        const codecs = RTCRtpSender.getCapabilities('audio')?.codecs || [];
+        const opus = codecs.filter((c) => c.mimeType?.toLowerCase() === 'audio/opus');
+        if (opus.length && transceiver?.setCodecPreferences) transceiver.setCodecPreferences([...opus, ...codecs.filter((c) => !opus.includes(c))]);
+      } catch { /* codec preferencial indisponível neste navegador */ }
+    }
+  }
   else if (!pc.getTransceivers().some((t) => t.receiver.track?.kind === 'audio')) pc.addTransceiver('audio', { direction: 'recvonly' });
   if (session.cam) peer.senders.cam = pc.addTrack(session.cam.getVideoTracks()[0], session.cam);
   if (session.screen) peer.senders.screen = pc.addTrack(session.screen.getVideoTracks()[0], session.screen);
@@ -240,10 +296,10 @@ function onTrack(peer, e) {
     const a = new Audio();
     a.autoplay = true;
     a.srcObject = stream;
-    a.muted = prefs.deafened;
     if (prefs.outputId && a.setSinkId) a.setSinkId(prefs.outputId).catch(() => {});
     a.play().catch(() => {});
     peer.audioEls.set(stream.id, a);
+    applyPeerAudio(peer); // volume e "silenciar para mim" desta pessoa
     watchLevel(peer.userId, stream);
   }
   e.track.addEventListener('unmute', () => renderCallStage());
@@ -260,13 +316,16 @@ function applySenderLimits(peer) {
       const params = sender.getParameters();
       if (!params.encodings || !params.encodings.length) params.encodings = [{}];
       params.encodings[0].maxBitrate = maxBitrate;
-      params.encodings[0].maxFramerate = maxFramerate;
-      params.degradationPreference = maxFramerate > 30 ? 'maintain-framerate' : 'balanced';
+      if (Number.isFinite(maxFramerate)) {
+        params.encodings[0].maxFramerate = maxFramerate;
+        params.degradationPreference = maxFramerate > 30 ? 'maintain-framerate' : 'balanced';
+      }
       await sender.setParameters(params);
     } catch { /* ainda negociando: aplicado depois */ }
   };
-  set(peer.senders.screen, L.fps > 30 ? 6_000_000 : 2_500_000, L.fps);
+  set(peer.senders.screen, L.bitrate || (L.fps > 30 ? 6_000_000 : 2_500_000), L.fps);
   set(peer.senders.cam, 1_200_000, 30);
+  set(peer.senders.mic, session?.audioLimits?.bitrate || 64000, null);
 }
 
 // ===================================================================== controles
@@ -300,6 +359,7 @@ export async function toggleCamera() {
     session.cam = null;
   } else {
     try {
+      await POST('/api/voice/state', { video: true });
       const cam = await getCam();
       if (!session) { cam.getTracks().forEach((t) => t.stop()); return; }
       session.cam = cam;
@@ -307,6 +367,7 @@ export async function toggleCamera() {
       track.contentHint = 'motion';
       for (const p of session.peers.values()) p.senders.cam = p.pc.addTrack(track, cam);
     } catch (e) {
+      POST('/api/voice/state', { video: false }).catch(() => {});
       toast(`Não foi possível ligar a câmera (${e.name === 'NotAllowedError' ? 'permissão negada' : e.message}).`, 'error');
       return;
     }
@@ -322,11 +383,13 @@ export async function toggleScreen() {
   const L = session.screenLimits || { width: 1280, height: 720, fps: 30 };
   let stream;
   try {
+    await POST('/api/voice/state', { screen: true });
     stream = await navigator.mediaDevices.getDisplayMedia({
       video: { width: { ideal: L.width, max: L.width }, height: { ideal: L.height, max: L.height }, frameRate: { ideal: L.fps, max: L.fps } },
       audio: false,
     });
   } catch (e) {
+    POST('/api/voice/state', { screen: false }).catch(() => {});
     if (e.name !== 'NotAllowedError' && e.name !== 'AbortError') toast('Não foi possível compartilhar a tela: ' + e.message, 'error');
     return;
   }
@@ -419,6 +482,35 @@ setInterval(() => {
 }, 120);
 export const isSpeaking = (uid) => speaking.has(uid);
 
+// ===================================================================== qualidade da conexão (ping real)
+// Média do tempo de ida e volta (RTT) das conexões com os participantes, lida das estatísticas do WebRTC.
+const pingClass = (ms) => (ms == null ? '' : ms < 150 ? 'good' : ms < 300 ? 'ok' : 'bad');
+function paintPing() {
+  const ms = session?.rtt ?? null;
+  for (const el of document.querySelectorAll('[data-ping]')) {
+    el.textContent = ms == null ? '' : ms < 1 ? '< 1 ms' : `${ms} ms`;
+    el.dataset.q = pingClass(ms);
+    el.closest('[data-ping-tip]')?.setAttribute('data-tip', ms == null ? 'Medindo a conexão…' : `Ping médio: ${ms} ms`);
+  }
+}
+setInterval(async () => {
+  if (!session) return;
+  const s = session;
+  let sum = 0;
+  let n = 0;
+  for (const p of s.peers.values()) {
+    try {
+      const stats = await p.pc.getStats();
+      stats.forEach((r) => {
+        if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded' && typeof r.currentRoundTripTime === 'number') { sum += r.currentRoundTripTime; n++; }
+      });
+    } catch { /* conexão fechando */ }
+  }
+  if (session !== s) return;
+  s.rtt = n ? Math.round((sum / n) * 1000) : null;
+  paintPing();
+}, 3000);
+
 // ===================================================================== painel "Voz conectada"
 export function renderVoicePanel(slot) {
   if (slot) panelEl = slot;
@@ -432,17 +524,19 @@ export function renderVoicePanel(slot) {
   const where = f ? (f.server ? `${f.channel.name} / ${f.server.name}` : `Chamada com ${f.channel.name}`) : 'Canal de voz';
   panelEl.append(h('div', { class: 'voice-panel', attrs: { 'data-testid': 'voice-panel' } },
     h('div', { class: 'vp-top' },
-      h('div', { class: ['vp-status', connecting && 'connecting', failed && 'failed'] },
+      h('div', { class: ['vp-status', connecting && 'connecting', failed && 'failed'], attrs: { 'data-ping-tip': '' } },
         icon('signal', 16),
-        h('span', { text: failed ? 'Falha na conexão' : connecting ? 'Conectando…' : 'Voz conectada' })),
+        h('span', { text: failed ? 'Falha na conexão' : connecting ? 'Conectando…' : 'Voz conectada' }),
+        h('span', { class: 'vp-ping', dataset: { ping: '' } })),
       iconBtn('phoneOff', 'Desconectar', () => leave(), { size: 18, cls: 'vp-leave', danger: true })),
     h('button', {
       class: 'vp-where', type: 'button', text: where,
       on: { click: () => import('./nav.js').then(({ go }) => (f?.server ? go(f.server.id, null) : go(null, session.channelId))) },
     }),
     h('div', { class: 'vp-tools' },
-      h('button', { class: ['btn', 'small', session.cam ? 'active-tool' : 'secondary'], type: 'button', attrs: { 'data-testid': 'toggle-camera' }, on: { click: toggleCamera } }, icon(session.cam ? 'video' : 'videoOff', 16), ' Câmera'),
-      h('button', { class: ['btn', 'small', session.screen ? 'active-tool' : 'secondary'], type: 'button', attrs: { 'data-testid': 'toggle-screen' }, on: { click: toggleScreen } }, icon('screen', 16), ' Tela'))));
+      h('button', { class: ['btn', 'small', session.cam ? 'active-tool' : 'secondary'], type: 'button', attrs: { 'data-testid': 'toggle-camera', 'aria-pressed': String(!!session.cam) }, on: { click: toggleCamera } }, icon(session.cam ? 'video' : 'videoOff', 16), ' Câmera'),
+      h('button', { class: ['btn', 'small', session.screen ? 'active-tool' : 'secondary'], type: 'button', attrs: { 'data-testid': 'toggle-screen', 'aria-pressed': String(!!session.screen) }, on: { click: toggleScreen } }, icon(session.screen ? 'screenOff' : 'screen', 16), session.screen ? ' Parar' : ' Tela'))));
+  paintPing();
 }
 
 // ===================================================================== palco da chamada (persistente)
@@ -464,17 +558,30 @@ function videoFor(key, stream, mirror) {
   return v;
 }
 
+// Destaque: o bloco que a pessoa fixou; sem isso, a tela compartilhada mais recente (a menos que escolha "grade").
+let pinned = null;
+let gridOnly = false;
+function togglePin(key) { pinned = pinned === key ? null : key; if (pinned) gridOnly = false; renderCallStage(); }
+function tileFullscreen(tile) {
+  if (document.fullscreenElement === tile) document.exitFullscreen().catch(() => {});
+  else tile.requestFullscreen?.().catch(() => {});
+}
+
+let stageDirty = false;
 export function renderCallStage() {
   if (!stageEl) return;
+  // Um bloco em tela cheia: recriar o palco o tiraria da tela cheia. Redesenha quando a pessoa sair dela.
+  const fsEl = document.fullscreenElement;
+  if (session && fsEl && fsEl !== stageEl && stageEl.contains(fsEl)) { stageDirty = true; return; }
+  stageDirty = false;
   clear(stageEl);
   stageEl.classList.toggle('hidden', !session);
-  if (!session) return;
+  if (!session) { pinned = null; gridOnly = false; return; }
   stageEl.classList.toggle('minimized', minimized);
   const f = findChannel(session.channelId);
   const states = [...(S.voice.get(session.channelId)?.values() || [])].sort((a, b) => a.joinedAt - b.joinedAt);
   if (!states.some((s) => s.userId === S.me.id)) states.unshift({ userId: S.me.id, muted: prefs.muted, deafened: prefs.deafened, video: !!session.cam, screen: !!session.screen });
   const tiles = [];
-  const used = new Set();
   for (const st of states) {
     const isMe = st.userId === S.me.id;
     const screen = isMe ? session.screen : st.screen ? streamFor(st.userId, st.screenStream) : null;
@@ -485,45 +592,104 @@ export function renderCallStage() {
   if (f?.dm?.recipient && !states.some((s) => s.userId === f.dm.recipient.id)) {
     tiles.push({ key: 'ringing', st: { userId: f.dm.recipient.id }, placeholder: 'Chamando…' });
   }
-  const grid = h('div', { class: ['stage-grid', 'n' + Math.min(tiles.length, 6)] });
-  for (const t of tiles) {
-    const u = t.st.userId === S.me.id ? S.me : S.users.get(t.st.userId);
+  if (pinned && !tiles.some((t) => t.key === pinned)) pinned = null;
+  const screens = tiles.filter((t) => t.kind === 'screen');
+  const focusKey = pinned || (!gridOnly && screens.length ? screens[screens.length - 1].key : null);
+  const focus = !minimized && tiles.length > 1 && focusKey ? tiles.find((t) => t.key === focusKey) : null;
+  stageEl.classList.toggle('focus', !!focus);
+
+  const used = new Set();
+  const tileEl = (t, big = false) => {
+    const uid = t.st.userId;
+    const isMe = uid === S.me.id;
+    const u = isMe ? S.me : S.users.get(uid);
+    const name = nameOf(uid);
+    const remote = !isMe && !t.placeholder;
+    const isPinned = pinned === t.key;
+    const label = (t.kind === 'screen' ? 'Tela de ' : '') + name + (isMe && t.kind !== 'screen' ? ' (você)' : '');
     const tile = h('div', {
-      class: ['tile', t.stream ? 'has-video' : 'no-video', t.kind === 'screen' && 'screen', speaking.has(t.st.userId) && t.kind !== 'screen' && 'speaking', t.placeholder && 'placeholder'],
-      dataset: t.kind === 'screen' || t.placeholder ? {} : { voiceUid: t.st.userId },
-      attrs: { tabindex: '0', 'data-testid': 'tile-' + t.key, 'aria-label': (t.kind === 'screen' ? 'Tela de ' : '') + nameOf(t.st.userId) + (t.stream ? ' (clique para tela cheia)' : '') },
+      class: ['tile', t.stream ? 'has-video' : 'no-video', t.kind === 'screen' && 'screen', speaking.has(uid) && t.kind !== 'screen' && 'speaking', t.placeholder && 'placeholder', isPinned && 'pinned', big && 'big', remote && t.kind === 'cam' && userMutedLocally(uid) && 'local-muted'],
+      dataset: t.kind === 'screen' || t.placeholder ? {} : { voiceUid: uid },
+      attrs: { tabindex: '0', role: 'button', 'aria-pressed': String(isPinned), 'data-testid': 'tile-' + t.key, 'aria-label': label + (isPinned ? ' (em destaque; Enter para tirar)' : ' (Enter para destacar)') },
     });
     if (t.stream) { tile.append(videoFor(t.key, t.stream, t.mirror)); used.add(t.key); }
-    else tile.append(avatarEl(u, minimized ? 40 : 72, { cls: 'tile-avatar' }));
+    else tile.append(h('div', { class: 'tile-center' }, avatarEl(u, minimized ? 40 : big ? 112 : 72, { cls: 'tile-avatar' }), t.placeholder ? h('span', { class: 'tile-calling', text: t.placeholder }) : null));
+    const status = t.kind === 'screen' ? null
+      : t.st.deafened ? icon('headphonesOff', 14, 'red')
+        : t.st.muted ? icon('micOff', 14, 'red') : null;
     tile.append(h('div', { class: 'tile-label' },
       t.kind === 'screen' ? h('span', { class: 'live-badge', text: 'AO VIVO' }) : null,
-      h('span', { text: (t.kind === 'screen' ? 'Tela de ' : '') + nameOf(t.st.userId), style: { color: t.kind === 'screen' ? null : userColor(t.st.userId) } }),
-      t.placeholder ? h('span', { class: 'muted', text: ' — ' + t.placeholder }) : null,
-      t.kind !== 'screen' && (t.st.deafened ? icon('headphonesOff', 14, 'red') : t.st.muted ? icon('micOff', 14, 'red') : null)));
-    if (t.stream) {
-      const fs = () => (document.fullscreenElement === tile ? document.exitFullscreen() : tile.requestFullscreen?.().catch(() => {}));
-      tile.addEventListener('click', fs);
-      tile.addEventListener('keydown', (e) => { if (e.key === 'Enter') fs(); });
+      h('span', { class: 'ellipsis', text: label, style: { color: t.kind === 'screen' ? null : userColor(uid) } }),
+      status,
+      remote && t.kind === 'cam' && userMutedLocally(uid) ? h('span', { attrs: { 'data-tip': 'Silenciado só para você' } }, icon('eyeOff', 14)) : null));
+    if (!t.placeholder && !minimized) {
+      const tools = h('div', { class: 'tile-tools' },
+        iconBtn('pin', isPinned ? 'Tirar do destaque' : 'Destacar', (e) => { e.stopPropagation(); togglePin(t.key); }, { size: 16, active: isPinned, cls: 'tile-tool' }),
+        t.stream ? iconBtn('expand', 'Tela cheia', (e) => { e.stopPropagation(); tileFullscreen(tile); }, { size: 16, cls: 'tile-tool' }) : null,
+        remote && t.kind === 'cam' ? iconBtn('headphones', 'Volume de ' + name, (e) => { e.stopPropagation(); openVolumeMenu(uid, e.currentTarget); }, { size: 16, cls: 'tile-tool' }) : null);
+      tile.append(tools);
     }
-    grid.append(tile);
+    if (!t.placeholder) {
+      tile.addEventListener('click', (e) => { if (!e.target.closest('.tile-tools')) togglePin(t.key); });
+      tile.addEventListener('dblclick', () => { if (t.stream) tileFullscreen(tile); });
+      tile.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); togglePin(t.key); }
+        if ((e.key === 'f' || e.key === 'F') && t.stream) tileFullscreen(tile);
+      });
+      tile.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        contextMenu(e.clientX, e.clientY, [
+          { label: isPinned ? 'Tirar do destaque' : 'Destacar', icon: 'pin', onClick: () => togglePin(t.key) },
+          t.stream && { label: 'Tela cheia', icon: 'expand', onClick: () => tileFullscreen(tile) },
+          remote && t.kind === 'cam' && 'sep',
+          remote && t.kind === 'cam' && { label: 'Volume…', icon: 'headphones', onClick: () => openVolumeMenu(uid, { x: e.clientX, y: e.clientY }) },
+          remote && t.kind === 'cam' && { label: userMutedLocally(uid) ? 'Reativar som para mim' : 'Silenciar para mim', checked: userMutedLocally(uid), onClick: () => setUserMutedLocally(uid, !userMutedLocally(uid)) },
+          !isMe && 'sep',
+          !isMe && { label: 'Ver perfil', onClick: () => import('./profile.js').then((p) => p.openProfileCard(uid, tile, f?.server?.id ?? null)) },
+        ]);
+      });
+    }
+    return tile;
+  };
+
+  let body;
+  if (focus) {
+    const rest = tiles.filter((t) => t !== focus);
+    body = h('div', { class: 'stage-focus' },
+      h('div', { class: 'stage-spotlight' }, tileEl(focus, true)),
+      h('div', { class: 'stage-strip', attrs: { 'aria-label': 'Outros participantes' } }, rest.map((t) => tileEl(t))));
+  } else {
+    const n = tiles.length;
+    const cols = n <= 1 ? 1 : n <= 4 ? 2 : n <= 9 ? 3 : 4;
+    body = h('div', { class: ['stage-grid', 'n' + Math.min(n, 6)], style: { '--cols': String(cols) } }, tiles.map((t) => tileEl(t)));
   }
   for (const k of [...videoEls.keys()]) if (!used.has(k)) { videoEls.get(k).srcObject = null; videoEls.delete(k); }
+
   const title = f ? (f.server ? f.channel.name : `Chamada com ${f.channel.name}`) : 'Chamada';
+  const peopleCount = states.length;
+  const live = screens.length;
   stageEl.append(
     h('div', { class: 'stage-top' },
-      icon(f?.server ? 'speaker' : 'phone', 16),
-      h('span', { class: 'stage-title', text: title }),
-      h('span', { class: 'muted small', text: `${states.length} na chamada` }),
+      h('span', { class: 'stage-icon' }, icon(f?.server ? 'speaker' : 'phone', 16)),
+      h('span', { class: 'stage-title ellipsis', text: title }),
+      h('span', { class: 'stage-meta', text: `${peopleCount} ${peopleCount === 1 ? 'pessoa' : 'pessoas'}${live ? ` · ${live} ${live === 1 ? 'tela' : 'telas'} ao vivo` : ''}` }),
+      h('span', { class: 'stage-ping', attrs: { 'data-ping-tip': '' } }, icon('signal', 14), h('span', { dataset: { ping: '' } })),
       h('span', { class: 'spacer' }),
+      !minimized && tiles.length > 1 && (screens.length || pinned) ? iconBtn(focus ? 'users' : 'expand', focus ? 'Ver todos em grade' : 'Voltar ao destaque', () => { if (focus) { pinned = null; gridOnly = true; } else gridOnly = false; renderCallStage(); }, { size: 16, cls: 'stage-layout-btn' }) : null,
+      !minimized ? iconBtn('screen', document.fullscreenElement === stageEl ? 'Sair da tela cheia' : 'Chamada em tela cheia', () => tileFullscreen(stageEl), { size: 16 }) : null,
       iconBtn(minimized ? 'expand' : 'minimize', minimized ? 'Expandir chamada' : 'Minimizar chamada', () => { minimized = !minimized; renderCallStage(); }, { size: 16 })),
-    grid,
+    body,
     h('div', { class: 'stage-controls' },
-      iconBtn(prefs.muted ? 'micOff' : 'mic', prefs.muted ? 'Ativar microfone' : 'Silenciar', toggleMute, { cls: ['round', prefs.muted && 'off'].filter(Boolean).join(' ') }),
+      h('div', { class: 'ctl-split' },
+        iconBtn(prefs.muted ? 'micOff' : 'mic', prefs.muted ? 'Ativar microfone' : 'Silenciar microfone', toggleMute, { cls: ['round', prefs.muted && 'off'].filter(Boolean).join(' ') }),
+        iconBtn('chevronDown', 'Dispositivos de áudio', (e) => { const r = e.currentTarget.getBoundingClientRect(); openAudioMenu(r.left, r.top - 8).catch(toastError); }, { size: 14, cls: 'ctl-caret' })),
       iconBtn(prefs.deafened ? 'headphonesOff' : 'headphones', prefs.deafened ? 'Ativar áudio' : 'Ensurdecer', toggleDeafen, { cls: ['round', prefs.deafened && 'off'].filter(Boolean).join(' ') }),
       iconBtn(session.cam ? 'video' : 'videoOff', session.cam ? 'Desligar câmera' : 'Ligar câmera', toggleCamera, { cls: ['round', session.cam && 'on'].filter(Boolean).join(' ') }),
       iconBtn(session.screen ? 'screenOff' : 'screen', session.screen ? 'Parar de compartilhar' : 'Compartilhar tela', toggleScreen, { cls: ['round', session.screen && 'on'].filter(Boolean).join(' ') }),
       iconBtn('phoneOff', 'Desconectar', () => leave(), { cls: 'round hangup' })));
+  paintPing();
 }
+document.addEventListener('fullscreenchange', () => { if (session || stageDirty) renderCallStage(); });
 
 function renderAll() {
   renderVoicePanel();
@@ -595,9 +761,75 @@ export function onVoiceKicked({ channelId }) {
 // ===================================================================== testes de dispositivo (configurações)
 let testStream = null;
 let testTimer = null;
-export async function listDevices() {
-  try { return await navigator.mediaDevices.enumerateDevices(); } catch { return []; }
+const enumerate = async () => { try { return await navigator.mediaDevices.enumerateDevices(); } catch { return []; } };
+
+/**
+ * Lista TODOS os dispositivos de mídia com o nome verdadeiro.
+ * Sem permissão de microfone o navegador só devolve um item genérico sem nome por tipo ("Microfone 1",
+ * "Alto-falante 1"). Por isso, se faltarem nomes, pedimos o microfone por um instante só para liberar a lista.
+ */
+export async function listDevices({ askPermission = true } = {}) {
+  let devs = await enumerate();
+  const unnamed = (kinds) => devs.some((d) => kinds.includes(d.kind) && !d.label);
+  if (askPermission && navigator.mediaDevices?.getUserMedia && (unnamed(['audioinput', 'audiooutput']) || !devs.length)) {
+    try {
+      const tmp = await navigator.mediaDevices.getUserMedia({ audio: true });
+      tmp.getTracks().forEach((t) => t.stop());
+    } catch { /* sem permissão: mostramos o que o navegador deixar */ }
+    devs = await enumerate();
+  }
+  return devs;
 }
+
+/** "Padrão - Fone X" / "Communications - ..." viram o nome simples; "default" e "communications" são atalhos repetidos. */
+const VIRTUAL_IDS = new Set(['default', 'communications']);
+const cleanLabel = (l) => String(l || '').replace(/^(Padr[aã]o|Default|Communications|Comunica[cç][oõ]es)\s*[-–:]\s*/i, '').trim();
+
+/** Dispositivos de um tipo, sem repetições, prontos para exibir: [{ id, name }] + nome do padrão do sistema. */
+export function devicesOfKind(devs, kind) {
+  const fallbackName = kind === 'audioinput' ? 'Microfone' : kind === 'audiooutput' ? 'Alto-falante' : 'Câmera';
+  const list = devs.filter((d) => d.kind === kind);
+  const def = list.find((d) => d.deviceId === 'default');
+  const real = list.filter((d) => !VIRTUAL_IDS.has(d.deviceId));
+  return {
+    defaultName: def ? cleanLabel(def.label) : '',
+    items: real.map((d, i) => ({ id: d.deviceId, name: d.label ? cleanLabel(d.label) : `${fallbackName} ${i + 1}` })),
+  };
+}
+
+/** Menu de clique direito nos botões de microfone e fone: entrada, saída e supressão de ruído. */
+export async function openAudioMenu(x, y) {
+  const devs = await listDevices();
+  const inp = devicesOfKind(devs, 'audioinput');
+  const out = devicesOfKind(devs, 'audiooutput');
+  const canSink = 'setSinkId' in HTMLMediaElement.prototype;
+  const known = (list, id) => !id || list.items.some((d) => d.id === id);
+  const curIn = known(inp, prefs.inputId) ? prefs.inputId : '';
+  const curOut = known(out, prefs.outputId) ? prefs.outputId : '';
+  const defLabel = (l) => 'Padrão do sistema' + (l.defaultName ? ` (${l.defaultName})` : '');
+  contextMenu(x, y, [
+    { header: 'Dispositivo de entrada' },
+    { label: defLabel(inp), checked: curIn === '', onClick: () => setPref('inputId', '') },
+    ...inp.items.map((d) => ({ label: d.name, checked: curIn === d.id, onClick: () => setPref('inputId', d.id) })),
+    'sep',
+    { header: 'Dispositivo de saída' },
+    ...(canSink ? [
+      { label: defLabel(out), checked: curOut === '', onClick: () => setPref('outputId', '') },
+      ...out.items.map((d) => ({ label: d.name, checked: curOut === d.id, onClick: () => setPref('outputId', d.id) })),
+    ] : [{ label: 'Este navegador não permite escolher a saída', disabled: true }]),
+    'sep',
+    { header: 'Qualidade do microfone' },
+    { label: 'Supressão de ruído', checked: prefs.noiseSuppression !== false, onClick: () => toggleAudioPref('noiseSuppression') },
+    { label: 'Cancelamento de eco', checked: prefs.echoCancellation !== false, onClick: () => toggleAudioPref('echoCancellation') },
+    { label: 'Controle automático de volume', checked: prefs.autoGainControl !== false, onClick: () => toggleAudioPref('autoGainControl') },
+  ], { cls: 'audio-menu' });
+}
+
+async function toggleAudioPref(key) {
+  await setPref(key, prefs[key] === false);
+  emit('voice-prefs');
+}
+
 export async function startMicTest(onLevel) {
   stopDeviceTest();
   testStream = await getMic();
@@ -637,7 +869,9 @@ export function debugInfo() {
     peers: [...session.peers.values()].map((p) => ({
       userId: p.userId, state: p.pc.connectionState, ice: p.pc.iceConnectionState,
       streams: [...p.streams.values()].map((s) => ({ id: s.id, audio: s.getAudioTracks().length, video: s.getVideoTracks().filter((t) => t.readyState === 'live').length })),
+      audio: [...p.audioEls.values()].map((a) => ({ volume: a.volume, muted: a.muted })), // volume local desta pessoa
     })),
+    rtt: session.rtt ?? null,
   };
 }
 export async function debugStats() {

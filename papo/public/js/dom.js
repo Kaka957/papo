@@ -72,13 +72,18 @@ export function iconBtn(name, label, onClick, { cls = '', size = 20, active = fa
 }
 
 const timeFmt = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit' });
+const timeFmt12 = new Intl.DateTimeFormat('pt-BR', { hour: 'numeric', minute: '2-digit', hour12: true });
 const dateFmt = new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' });
 const longDateFmt = new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'long', year: 'numeric' });
 const fullFmt = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'full', timeStyle: 'short' });
+const fullFmt12 = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'full', timeStyle: 'short', hour12: true });
 
-export function fmtTime(ts) { return timeFmt.format(ts); }
+// Formato da hora escolhido em Configurações > Aparência (24 h ou 12 h).
+let hour12 = false;
+export function setHour12(on) { hour12 = !!on; }
+export function fmtTime(ts) { return (hour12 ? timeFmt12 : timeFmt).format(ts); }
 export function fmtLongDate(ts) { return longDateFmt.format(ts); }
-export function fmtFull(ts) { return fullFmt.format(ts); }
+export function fmtFull(ts) { return (hour12 ? fullFmt12 : fullFmt).format(ts); }
 export function fmtStamp(ts) {
   const d = new Date(ts);
   const today = new Date();

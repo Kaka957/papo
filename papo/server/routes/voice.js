@@ -1,6 +1,6 @@
 // Fluxo de eventos (SSE) e sinalização de voz/vídeo (WebRTC).
 import { fail, limit, limiters } from '../http.js';
-import { requireChannel, dmMemberIds, publicUser, blockedEitherWay } from '../model.js';
+import { requireChannel, dmMemberIds, publicUser, blockedEitherWay, CHANNEL_PERM } from '../model.js';
 import { openStream, getConn, emitToUsers } from '../realtime.js';
 import * as voice from '../voice.js';
 import * as v from '../validate.js';
@@ -27,13 +27,14 @@ export default function register(r) {
   r.post('/api/voice/join', async (ctx) => {
     const b = await ctx.body();
     const conn = myConn(ctx);
-    const { channel } = await requireChannel(v.id(b.channelId, 'Canal'), ctx.user.id);
+    const { channel, channelPerms } = await requireChannel(v.id(b.channelId, 'Canal'), ctx.user.id);
     if (channel.type !== 'voice' && channel.type !== 'dm') fail(400, 'Este canal não é de voz.');
+    if (channel.type === 'voice' && !(channelPerms & CHANNEL_PERM.CONNECT)) fail(403, 'Você não tem permissão para entrar neste canal.');
     if (channel.type === 'dm') {
       const other = (await dmMemberIds(channel.id)).find((id) => id !== ctx.user.id);
       if (other && await blockedEitherWay(ctx.user.id, other)) fail(403, 'Não é possível ligar para este usuário.');
     }
-    const res = voice.join(channel, ctx.user.id, conn.id, { muted: b.muted === true, deafened: b.deafened === true });
+    const res = voice.join(channel, ctx.user.id, conn.id, { muted: b.muted === true, deafened: b.deafened === true, bypassLimit: !!(channelPerms & CHANNEL_PERM.BYPASS_USER_LIMIT) });
     if (res.full) fail(409, channel.type === 'dm' ? 'A chamada já está cheia.' : 'Este canal de voz está cheio (máximo de participantes atingido).');
     // Chamada em DM: toca para quem ainda não entrou.
     if (channel.type === 'dm' && !res.rejoined) {
@@ -52,7 +53,15 @@ export default function register(r) {
         emitToUsers(await dmMemberIds(channel.id), 'call_cancel', { channelId: channel.id, answered: true });
       }
     }
-    return { channelId: channel.id, participants: res.participants, iceServers: voice.iceServers(ctx.user.id), screen: limitsFor(ctx.user).screen };
+    const tierScreen = limitsFor(ctx.user).screen;
+    const requestedHeight = ({'720p':720,'1080p':1080,'1440p':1440,'4k':2160})[channel.screen_resolution || '1080p'];
+    const height = Math.min(requestedHeight, tierScreen.height || requestedHeight);
+    const screen = {
+      width: Math.round(height * 16 / 9), height,
+      fps: Math.min(channel.screen_fps || 30, tierScreen.fps || 60),
+      bitrate: Math.min(channel.screen_bitrate || 6000000, tierScreen.bitrate || 50000000),
+    };
+    return { channelId: channel.id, participants: res.participants, iceServers: voice.iceServers(ctx.user.id), screen, audio: { bitrate: channel.audio_bitrate || 64000, codec: channel.audio_codec || 'auto', noiseCancellation: !!channel.noise_cancellation } };
   });
 
   r.post('/api/voice/leave', async (ctx) => {
@@ -75,6 +84,16 @@ export default function register(r) {
 
   r.post('/api/voice/state', async (ctx) => {
     const b = await ctx.body();
+    const current = voice.stateOf(ctx.user.id);
+    if (!current) fail(409, 'Você não está em um canal de voz.');
+    const { channel, channelPerms } = await requireChannel(current.channelId, ctx.user.id);
+    if (b.screen === true) {
+      if (!(channelPerms & CHANNEL_PERM.STREAM)) fail(403, 'Você não tem permissão para compartilhar a tela.');
+      const active = voice.roomUsers(channel.id).filter((p) => p.screen && p.userId !== ctx.user.id).length;
+      if (active >= (channel.screen_user_limit || 2)) fail(409, 'Este canal atingiu o limite de transmissões simultâneas.');
+    }
+    if (b.video === true && !(channelPerms & CHANNEL_PERM.VIDEO)) fail(403, 'Você não tem permissão para ativar vídeo.');
+    if (b.muted === false && !(channelPerms & CHANNEL_PERM.SPEAK)) fail(403, 'Você não tem permissão para falar neste canal.');
     const s = voice.update(ctx.user.id, b);
     if (!s) fail(409, 'Você não está em um canal de voz.');
     return { state: s };
@@ -86,6 +105,12 @@ export default function register(r) {
     const to = v.id(b.to, 'Destino');
     const data = b.data;
     if (!data || typeof data !== 'object') fail(400, 'Sinal inválido.');
+    // Só quem ENVIA vídeo precisa estar com câmera/tela ligada. Quem só recebe também responde com uma seção
+    // m=video (marcada "recvonly"); recusar essa resposta travava a negociação e ninguém via câmera nem tela.
+    if (typeof data.description?.sdp === 'string' && sdpSendsVideo(data.description.sdp)) {
+      const current = voice.stateOf(ctx.user.id);
+      if (!current?.video && !current?.screen) fail(403, 'Ative câmera ou compartilhamento autorizado antes de enviar vídeo.');
+    }
     // Só repassamos campos esperados do WebRTC.
     const clean = {};
     if (data.description) {
@@ -112,5 +137,20 @@ export default function register(r) {
   r.get('/api/voice/:channelId', async (ctx) => {
     const { channel } = await requireChannel(ctx.params.channelId, ctx.user.id);
     return { participants: voice.roomUsers(channel.id) };
+  });
+}
+
+/**
+ * true se a descrição SDP ENVIA vídeo: alguma seção m=video ativa (porta ≠ 0) com direção "sendrecv" ou "sendonly".
+ * A direção da seção vale mais que a da sessão; sem nenhuma, o padrão do SDP é "sendrecv" (RFC 4566/8866).
+ */
+export function sdpSendsVideo(sdp) {
+  const parts = String(sdp).split(/\r?\n(?=m=)/);
+  const dirOf = (block) => /^a=(sendrecv|sendonly|recvonly|inactive)[ \t]*\r?$/im.exec(block)?.[1];
+  const sessionDir = (/^m=/i.test(parts[0]) ? null : dirOf(parts[0])) || 'sendrecv';
+  return parts.some((sec) => {
+    if (!/^m=video\s/i.test(sec) || /^m=video\s+0\s/i.test(sec)) return false;
+    const dir = dirOf(sec) || sessionDir;
+    return dir === 'sendrecv' || dir === 'sendonly';
   });
 }

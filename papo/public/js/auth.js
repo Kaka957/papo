@@ -3,8 +3,8 @@
 import { h, clear } from './dom.js';
 import { GET, POST } from './api.js';
 
-export function logo(size = 48) {
-  return h('img', { class: 'logo', src: '/img/logo.svg', alt: 'Papo', width: size, height: size, draggable: false });
+export function logo(size = 48, src = '/img/logo.svg') {
+  return h('img', { class: 'logo', src, alt: 'Papo', width: size, height: size, draggable: false });
 }
 
 let featuresP = null;

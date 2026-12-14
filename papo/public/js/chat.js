@@ -2,10 +2,10 @@
 import { h, icon, iconBtn, clear, fmtTime, fmtStamp, fmtFull, fmtLongDate, sameDay, fmtSize } from './dom.js';
 import { S, P, can, nameOf, userColor, findChannel, emit, putUser, memberOf } from './state.js';
 import { GET, POST, PATCH, PUT, DELETE, upload, fileUrl } from './api.js';
-import { avatarEl, contextMenu, toast, toastError, confirmDialog, lightbox, plusBadge, modal, promptDialog } from './ui.js';
+import { avatarEl, contextMenu, toast, toastError, confirmDialog, lightbox, plusBadge, modal, promptDialog, skeletonMessages } from './ui.js';
 import { renderFriendsHome } from './friends.js';
 import { renderContent, plainText, isEmojiOnly } from './markdown.js';
-import { openEmojiPicker, emojiNode, replaceShortcodes } from './emoji.js';
+import { openEmojiPicker, emojiNode, replaceShortcodes, quickReactions, rememberEmoji } from './emoji.js';
 import { openProfileCard } from './profile.js';
 import { openPins } from './panels.js';
 import { R } from './layout.js';
@@ -70,7 +70,7 @@ export async function openChat(channelId, { messageId = null } = {}) {
   const st = store(channelId);
   if (messageId) await loadAround(channelId, messageId);
   else if (!st.loaded || st.history) {
-    list.append(h('div', { class: 'loading', text: 'Carregando mensagens…' }));
+    list.append(skeletonMessages(7));
     try {
       const { messages } = await GET(`/api/channels/${channelId}/messages?limit=50`);
       if (C?.channelId !== channelId) return;
@@ -149,7 +149,7 @@ function renderList() {
   const st = store(C.channelId);
   clear(C.list);
   if (!st.hasMore) C.list.append(channelWelcome());
-  else C.list.append(h('div', { class: 'load-older', text: 'Carregando mensagens antigas…' }));
+  else C.list.append(h('div', { class: 'load-older' }, skeletonMessages(2)));
   let prev = null;
   let markerDone = false;
   for (const m of st.list) {
@@ -212,8 +212,8 @@ function messageEl(m, grouped) {
   }
   const mentioned = m.mentions?.includes(S.me.id);
   const el = h('div', {
-    class: ['msg', grouped && 'grouped', mentioned && 'mentioned', m.pending && 'pending', m.failed && 'failed'],
-    dataset: { id: m.id }, attrs: { 'data-testid': 'msg' },
+    class: ['msg', grouped && 'grouped', mentioned && 'mentioned', m.pending && 'pending', m.failed && 'failed', m.fresh && 'msg-new'],
+    dataset: { id: m.id }, attrs: { 'data-testid': 'msg', 'aria-busy': m.pending ? 'true' : null },
   });
   if (m.replyTo) el.append(replyRef(m.replyTo, serverId));
   if (grouped) el.append(h('div', { class: 'msg-gutter' }, h('span', { class: 'msg-time-hover', text: fmtTime(m.createdAt), attrs: { title: fmtFull(m.createdAt) } })));
@@ -233,11 +233,14 @@ function messageEl(m, grouped) {
   }
   body.append(contentEl(m, serverId));
   if (m.attachments?.length) body.append(attachmentsEl(m));
+  if ((m.pending || m.failed) && m.localAtts?.length) body.append(localAttsEl(m));
   if (m.reactions?.length) body.append(reactionsEl(m));
+  if (m.failed) body.append(failedBar(m));
   el.append(body);
-  if (!m.pending) el.append(actionsEl(m));
+  // Mensagem ainda não confirmada pelo servidor (enviando ou com erro): sem reagir/responder/editar.
+  if (!m.pending && !m.failed) el.append(actionsEl(m));
   el.addEventListener('contextmenu', (e) => {
-    if (e.target.closest('a, img, video, audio') || m.pending) return;
+    if (e.target.closest('a, img, video, audio') || m.pending || m.failed) return;
     e.preventDefault();
     contextMenu(e.clientX, e.clientY, messageMenu(m));
   });
@@ -248,8 +251,23 @@ function contentEl(m, serverId) {
   const wrap = h('div', { class: ['msg-content', isEmojiOnly(m.content, m.flags) && 'jumbo'] });
   if (m.content) wrap.append(renderContent(m.content, { flags: m.flags, serverId, onMention: (uid, node) => openProfileCard(uid, node, serverId) }));
   if (m.editedAt) wrap.append(h('span', { class: 'edited', text: ' (editado)', attrs: { title: fmtFull(m.editedAt) } }));
-  if (m.failed) wrap.append(h('span', { class: 'failed-note', text: ' — não enviada' }));
   return wrap;
+}
+
+/** Anexos de uma mensagem que ainda não chegou ao servidor (nome e tamanho; a prévia só existe depois de enviada). */
+function localAttsEl(m) {
+  return h('div', { class: 'local-atts' }, m.localAtts.map((a) => h('span', { class: 'local-att' }, icon('paperclip', 14), h('span', { class: 'ellipsis', text: a.name }), h('span', { class: 'muted', text: fmtSize(a.size) }))));
+}
+
+/** Mensagem que não foi enviada: motivo + tentar de novo, editar ou descartar. */
+function failedBar(m) {
+  return h('div', { class: 'msg-failed-bar', attrs: { role: 'alert' } },
+    icon('alert', 16),
+    h('span', { class: 'mf-text', text: m.error ? `Não foi enviada: ${m.error}` : 'Não foi enviada.' }),
+    h('span', { class: 'mf-actions' },
+      h('button', { class: 'mf-btn primary', type: 'button', attrs: { 'data-testid': 'msg-retry' }, on: { click: () => retrySend(m) } }, icon('refresh', 14), 'Tentar de novo'),
+      m.localAtts?.length ? null : h('button', { class: 'mf-btn', type: 'button', attrs: { 'data-testid': 'msg-edit-failed' }, on: { click: () => editFailed(m) } }, 'Editar'),
+      h('button', { class: 'mf-btn danger', type: 'button', attrs: { 'data-testid': 'msg-discard' }, on: { click: () => discardFailed(m) } }, 'Descartar')));
 }
 
 function replyRef(ref, serverId) {
@@ -261,30 +279,55 @@ function replyRef(ref, serverId) {
     h('span', { class: 'reply-text', text: plainText(ref.content, serverId).slice(0, 140) || 'Clique para ver o anexo' }));
 }
 
+/** Imagem que mostra um "fantasma" enquanto carrega (sem pular a tela: largura/altura já vêm do servidor). */
+function loadingImg(props) {
+  const img = h('img', props);
+  const done = () => img.parentElement?.classList.remove('loading');
+  img.addEventListener('load', done, { once: true });
+  img.addEventListener('error', done, { once: true });
+  return img;
+}
+const extOf = (name) => (/\.([a-z0-9]{1,6})$/i.exec(name || '')?.[1] || '').toUpperCase();
+function fileCard(a, url, extra = null) {
+  const ext = extOf(a.name);
+  return h('div', { class: 'att-file' },
+    h('div', { class: 'att-file-icon' }, icon(a.mime.startsWith('audio/') ? 'music' : 'file', 24), ext ? h('span', { class: 'att-ext', text: ext }) : null),
+    h('div', { class: 'att-info' },
+      h('a', { href: url + '?download=1', text: a.name, attrs: { download: a.name, title: a.name } }),
+      h('span', { class: 'muted small', text: fmtSize(a.size) }),
+      extra),
+    h('a', { class: 'icon-btn', href: url + '?download=1', attrs: { download: a.name, 'aria-label': 'Baixar ' + a.name, 'data-tip': 'Baixar' } }, icon('download', 20)));
+}
+
 function attachmentsEl(m) {
   const wrap = h('div', { class: 'attachments' });
-  for (const a of m.attachments) {
+  const images = m.attachments.filter((a) => a.mime.startsWith('image/'));
+  if (images.length === 1) {
+    const a = images[0];
     const url = fileUrl(a.id);
-    if (a.mime.startsWith('image/')) {
-      const maxW = 400;
-      const maxH = 300;
-      let w = a.width || maxW;
-      let hh = a.height || maxH;
-      const k = Math.min(1, maxW / w, maxH / hh);
-      w = Math.round(w * k); hh = Math.round(hh * k);
-      wrap.append(h('button', { class: 'att-image', type: 'button', attrs: { 'aria-label': 'Abrir imagem ' + a.name }, on: { click: () => lightbox(url, a.name) } },
-        h('img', { src: url, alt: a.name, loading: 'lazy', width: w, height: hh, style: { width: w + 'px', height: hh + 'px' } })));
-    } else if (a.mime.startsWith('video/')) {
-      wrap.append(h('video', { class: 'att-video', src: url, controls: true, preload: 'metadata' }));
-    } else if (a.mime.startsWith('audio/')) {
-      wrap.append(h('div', { class: 'att-file' }, icon('file', 28), h('div', { class: 'att-info' },
-        h('a', { href: url + '?download=1', text: a.name, attrs: { download: a.name } }), h('span', { class: 'muted small', text: fmtSize(a.size) }),
-        h('audio', { src: url, controls: true, preload: 'none' }))));
-    } else {
-      wrap.append(h('div', { class: 'att-file' }, icon('file', 28),
-        h('div', { class: 'att-info' }, h('a', { href: url + '?download=1', text: a.name, attrs: { download: a.name } }), h('span', { class: 'muted small', text: fmtSize(a.size) })),
-        h('a', { class: 'icon-btn', href: url + '?download=1', attrs: { download: a.name, 'aria-label': 'Baixar', 'data-tip': 'Baixar' } }, icon('download', 20))));
-    }
+    const maxW = 400;
+    const maxH = 300;
+    let w = a.width || maxW;
+    let hh = a.height || maxH;
+    const k = Math.min(1, maxW / w, maxH / hh);
+    w = Math.round(w * k); hh = Math.round(hh * k);
+    wrap.append(h('button', { class: 'att-image loading', type: 'button', attrs: { 'aria-label': 'Abrir imagem ' + a.name }, on: { click: () => lightbox(url, a.name) } },
+      loadingImg({ src: url, alt: a.name, loading: 'lazy', width: w, height: hh, style: { width: w + 'px', height: hh + 'px' } })));
+  } else if (images.length > 1) {
+    // Várias imagens: galeria em grade (2 lado a lado; 3 = uma grande + duas; 4+ em grade de 2 ou 3).
+    const n = Math.min(images.length, 10);
+    wrap.append(h('div', { class: ['att-gallery', 'g' + (n >= 5 ? 'many' : n)] }, images.slice(0, 10).map((a) => {
+      const url = fileUrl(a.id);
+      return h('button', { class: 'att-image loading', type: 'button', attrs: { 'aria-label': 'Abrir imagem ' + a.name }, on: { click: () => lightbox(url, a.name) } },
+        loadingImg({ src: url, alt: a.name, loading: 'lazy' }));
+    })));
+  }
+  for (const a of m.attachments) {
+    if (a.mime.startsWith('image/')) continue;
+    const url = fileUrl(a.id);
+    if (a.mime.startsWith('video/')) wrap.append(h('video', { class: 'att-video', src: url, controls: true, preload: 'metadata' }));
+    else if (a.mime.startsWith('audio/')) wrap.append(fileCard(a, url, h('audio', { src: url, controls: true, preload: 'none' })));
+    else wrap.append(fileCard(a, url));
   }
   return wrap;
 }
@@ -294,10 +337,11 @@ function reactionsEl(m) {
   const wrap = h('div', { class: 'reactions' });
   for (const r of m.reactions) {
     const b = h('button', {
-      class: ['reaction', r.me && 'me'], type: 'button',
+      class: ['reaction', r.me && 'me', r.pop && 'pop'], type: 'button',
       attrs: { 'aria-pressed': String(!!r.me), 'aria-label': `${r.emoji} ${r.count}` },
       on: { click: () => toggleReaction(m, r.emoji) },
     }, emojiNode(r.emoji), h('span', { class: 'count', text: String(r.count) }));
+    delete r.pop; // a animação de "nova reação" só acontece uma vez
     b.addEventListener('mouseenter', async () => {
       const key = m.id + '|' + r.emoji + '|' + r.count;
       if (!reactorCache.has(key)) {
@@ -319,6 +363,12 @@ function reactionsEl(m) {
 function actionsEl(m) {
   const own = m.author?.id === S.me.id;
   return h('div', { class: 'msg-actions' },
+    // Reações rápidas: as mais recentes de quem está usando (clicar de novo tira a reação).
+    h('div', { class: 'msg-quick' }, quickReactions().map((v) => h('button', {
+      class: 'quick-react', type: 'button', attrs: { 'aria-label': 'Reagir com ' + (v.startsWith('px:') ? ':' + v.slice(3) + ':' : v), 'data-tip': 'Reagir', 'data-testid': 'quick-react' },
+      on: { click: () => { rememberEmoji(v); toggleReaction(m, v); } },
+    }, emojiNode(v)))),
+    h('span', { class: 'msg-actions-sep' }),
     iconBtn('smile', 'Adicionar reação', (e) => openEmojiPicker(e.currentTarget, (v) => toggleReaction(m, v, true), { placement: 'left' }), { size: 18 }),
     iconBtn('reply', 'Responder', () => startReply(m), { size: 18 }),
     own ? iconBtn('edit', 'Editar', () => startEdit(m.id), { size: 18 }) : null,
@@ -414,7 +464,11 @@ function startEdit(id) {
     if (!text && !m.attachments?.length) { cancel(); return deleteMessage(m); }
     try {
       await PATCH(`/api/messages/${m.id}`, { content: text });
+      // O evento "mensagem editada" pode chegar antes desta resposta (e ser ignorado enquanto a caixa de
+      // edição está aberta): por isso fechamos a caixa aqui, redesenhando com a versão mais nova da lista.
       editingId = null;
+      rerenderMessage(store(m.channelId).list.find((x) => x.id === m.id) || m);
+      C?.composer.focus();
     } catch (e) { toastError(e); }
   }
 }
@@ -446,10 +500,15 @@ function buildComposer(channel, server, dm) {
   const disabled = dm && !dm.recipient;
   if (disabled) { ta.disabled = true; ta.placeholder = 'Esta conta foi excluída.'; }
 
+  const sendBtn = iconBtn('send', 'Enviar (Enter)', () => send(), { size: 20, cls: 'send-btn' });
+  sendBtn.setAttribute('data-testid', 'send-button');
   const box = h('div', { class: 'composer' },
     iconBtn('plusCircle', 'Enviar arquivo', () => fileInput.click(), { size: 22, cls: 'attach-btn' }),
     ta,
-    iconBtn('smile', 'Emoji', (e) => openEmojiPicker(e.currentTarget, (v) => insertAtCaret(ta, v.startsWith('px:') ? `:${v.slice(3)}: ` : v)), { size: 22, cls: 'emoji-btn' }));
+    iconBtn('smile', 'Emoji', (e) => openEmojiPicker(e.currentTarget, (v) => insertAtCaret(ta, v.startsWith('px:') ? `:${v.slice(3)}: ` : v)), { size: 22, cls: 'emoji-btn' }),
+    sendBtn);
+  // O botão de enviar aparece quando há algo para enviar (no celular, sempre: lá o Enter quebra linha).
+  const syncSend = () => box.classList.toggle('has-content', !!ta.value.trim() || pendingAtts.some((a) => !a.error));
   const el = h('div', { class: 'composer-wrap' }, suggest, replyBar, attList, box, counter, fileInput);
 
   fileInput.addEventListener('change', () => { addFiles([...fileInput.files]); fileInput.value = ''; });
@@ -507,6 +566,7 @@ function buildComposer(channel, server, dm) {
     autosize(ta);
     renderSuggest();
     updateCounter();
+    syncSend();
     if (ta.value.trim() && Date.now() - lastTypingSent > 6000) {
       lastTypingSent = Date.now();
       POST(`/api/channels/${channel.id}/typing`).catch(() => {});
@@ -519,8 +579,11 @@ function buildComposer(channel, server, dm) {
       if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); applySuggest(suggIdx); return; }
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); sugg = []; suggest.classList.add('hidden'); return; }
     }
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); return; }
+    // No celular o Enter quebra a linha (o teclado não tem Shift); para enviar há o botão.
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !matchMedia('(pointer: coarse)').matches) { e.preventDefault(); send(); return; }
     if (e.key === 'Escape' && replyTo) { e.preventDefault(); e.stopPropagation(); replyTo = null; renderReply(); return; }
+    // Esc com o campo vazio: marca o canal como lido e volta para as mensagens mais novas.
+    if (e.key === 'Escape' && !ta.value) { e.preventDefault(); markChannelRead(); return; }
     if (e.key === 'ArrowUp' && !ta.value) {
       const mine = [...store(channel.id).list].reverse().find((m) => m.author?.id === S.me.id && m.type === 0 && !m.pending);
       if (mine) { e.preventDefault(); startEdit(mine.id); }
@@ -543,8 +606,11 @@ function buildComposer(channel, server, dm) {
     if (!replyTo) return;
     const m = replyTo.message;
     const own = m.author?.id === S.me.id;
+    const snippet = plainText(m.content, server?.id).slice(0, 120) || (m.attachments?.length ? 'Anexo' : '');
     replyBar.append(
-      h('span', {}, 'Respondendo a ', h('strong', { text: nameOf(m.author?.id, server?.id) })),
+      icon('reply', 14),
+      h('span', { class: 'reply-who' }, 'Respondendo a ', h('strong', { text: nameOf(m.author?.id, server?.id) })),
+      snippet ? h('span', { class: 'reply-snippet', text: snippet }) : null,
       h('span', { class: 'spacer' }),
       own ? null : h('button', {
         class: ['link', 'mention-toggle', replyTo.mention ? 'on' : 'off'], type: 'button',
@@ -557,14 +623,29 @@ function buildComposer(channel, server, dm) {
   function renderAtts() {
     clear(attList);
     attList.classList.toggle('hidden', !pendingAtts.length);
+    syncSend();
     for (const a of pendingAtts) {
       const isImg = a.file.type.startsWith('image/') && a.preview;
-      attList.append(h('div', { class: ['att-chip', a.error && 'error'] },
-        isImg ? h('img', { src: a.preview, alt: '' }) : h('div', { class: 'att-chip-icon' }, icon('file', 32)),
-        h('span', { class: 'att-chip-name', text: a.file.name }),
-        h('span', { class: 'muted small', text: a.error || (a.done ? fmtSize(a.file.size) : `${Math.round(a.progress * 100)}%`) }),
+      const uploading = !a.done && !a.error;
+      attList.append(h('div', { class: ['att-chip', a.error && 'error', uploading && 'uploading'], attrs: { 'data-testid': 'att-chip' } },
+        isImg ? h('img', { src: a.preview, alt: '' }) : h('div', { class: 'att-chip-icon' }, icon('file', 30), extOf(a.file.name) ? h('span', { class: 'att-ext', text: extOf(a.file.name) }) : null),
+        h('span', { class: 'att-chip-name', text: a.file.name, attrs: { title: a.file.name } }),
+        a.error
+          ? h('span', { class: 'att-chip-error' }, h('span', { class: 'ellipsis', text: a.error }),
+            h('button', { class: 'link', type: 'button', text: 'Tentar de novo', on: { click: () => startUpload(a) } }))
+          : h('span', { class: 'muted small', text: a.done ? fmtSize(a.file.size) : `Enviando… ${Math.round(a.progress * 100)}%` }),
+        uploading ? h('div', { class: 'att-progress' }, h('i', { style: { width: Math.round(a.progress * 100) + '%' } })) : null,
         iconBtn('trash', 'Remover anexo', () => removeAtt(a), { size: 16, cls: 'tiny att-remove', danger: true })));
     }
+  }
+
+  function startUpload(a) {
+    a.error = null;
+    a.progress = 0;
+    a.promise = upload('attachment', a.file, (p) => { a.progress = p; renderAtts(); })
+      .then((r) => { a.id = r.id; a.done = true; renderAtts(); })
+      .catch((e) => { a.error = e.message; renderAtts(); });
+    renderAtts();
   }
 
   function removeAtt(a) {
@@ -586,9 +667,7 @@ function buildComposer(channel, server, dm) {
       }
       const a = { file: f, progress: 0, done: false, id: null, preview: f.type.startsWith('image/') ? URL.createObjectURL(f) : null };
       pendingAtts.push(a);
-      a.promise = upload('attachment', f, (p) => { a.progress = p; renderAtts(); })
-        .then((r) => { a.id = r.id; a.done = true; renderAtts(); })
-        .catch((e) => { a.error = e.message; renderAtts(); });
+      startUpload(a);
     }
     renderAtts();
     ta.focus();
@@ -608,29 +687,19 @@ function buildComposer(channel, server, dm) {
       id: 'p-' + nonce, nonce, pending: true, channelId: channel.id, type: 0, author: S.me, content: text, flags: 0,
       replyTo: rt ? { id: rt.message.id, author: rt.message.author, content: rt.message.content } : null,
       attachments: [], reactions: [], mentions: [], createdAt: Date.now(),
+      localAtts: ready.map((a) => ({ name: a.file.name, size: a.file.size })),
+      // o que vai para o servidor (guardado para "tentar de novo" se falhar)
+      payload: { content: text, attachments: ready.map((a) => a.id), replyTo: rt?.message.id ?? null, mentionReply: rt ? rt.mention : undefined },
     };
     ta.value = '';
     autosize(ta);
     updateCounter();
     replyTo = null;
     renderReply();
-    const sentAtts = ready.map((a) => a.id);
     for (const a of ready) { pendingAtts.splice(pendingAtts.indexOf(a), 1); if (a.preview) URL.revokeObjectURL(a.preview); }
     renderAtts();
     addMessageLocal(pending);
-    try {
-      const { message } = await POST(`/api/channels/${channel.id}/messages`, {
-        content: text, attachments: sentAtts, replyTo: rt?.message.id ?? null, mentionReply: rt ? rt.mention : undefined, nonce,
-      });
-      receiveMessage(message);
-    } catch (e) {
-      const st = store(channel.id);
-      const i = st.list.findIndex((x) => x.nonce === nonce && x.pending);
-      if (i >= 0) st.list.splice(i, 1);
-      renderList();
-      if (!ta.value) { ta.value = text; autosize(ta); }
-      toastError(e);
-    }
+    await deliver(pending);
   }
 
   return {
@@ -649,6 +718,97 @@ function insertAtCaret(ta, text) {
   ta.setSelectionRange(s + text.length, s + text.length);
   ta.focus();
   ta.dispatchEvent(new Event('input'));
+}
+
+// ===================================================================== envio, erro e "tentar de novo"
+/** Envia ao servidor uma mensagem que já está na tela (pendente). Se falhar, ela fica marcada com o motivo. */
+async function deliver(m) {
+  try {
+    const { message } = await POST(`/api/channels/${m.channelId}/messages`, { ...m.payload, nonce: m.nonce });
+    receiveMessage(message);
+  } catch (e) {
+    const cur = store(m.channelId).list.find((x) => x.nonce === m.nonce && (x.pending || x.failed));
+    if (!cur) return; // a mensagem já chegou pelo tempo real (a resposta é que se perdeu)
+    cur.pending = false;
+    cur.failed = true;
+    cur.error = e.message;
+    rerenderMessage(cur);
+  }
+}
+
+function retrySend(m) {
+  m.failed = false;
+  m.pending = true;
+  m.error = null;
+  rerenderMessage(m);
+  deliver(m);
+}
+
+function dropLocal(m) {
+  const st = store(m.channelId);
+  st.list = st.list.filter((x) => x !== m);
+  if (C?.channelId === m.channelId) C.list.querySelector(`[data-id="${m.id}"]`)?.remove();
+}
+
+/** Descartar: some da conversa e os arquivos que já tinham subido são apagados do servidor. */
+function discardFailed(m) {
+  dropLocal(m);
+  for (const id of m.payload?.attachments || []) DELETE(`/api/uploads/${id}`).catch(() => {});
+}
+
+/** Editar uma mensagem que não foi enviada: o texto volta para o campo (se ele estiver vazio). */
+function editFailed(m) {
+  const ta = C?.composer.input;
+  if (!ta) return;
+  if (ta.value.trim()) { toast('Termine ou apague o que está no campo de mensagem antes.', 'error'); return; }
+  dropLocal(m);
+  ta.value = toEditable(m.payload?.content || m.content);
+  ta.dispatchEvent(new Event('input'));
+  C.composer.focus();
+}
+
+/** Esc no campo vazio: marca o canal como lido e volta para o fim. */
+function markChannelRead() {
+  if (!C) return;
+  const st = store(C.channelId);
+  if (st.history) { jumpToPresent(); return; }
+  const last = [...st.list].reverse().find((m) => !m.pending && !m.failed);
+  scrollToBottom(true);
+  unreadMarker = null;
+  C.list.querySelector('.unread-divider')?.remove();
+  if (!last) return;
+  S.readStates.set(C.channelId, { lastReadId: last.id, mentions: 0 });
+  POST(`/api/channels/${C.channelId}/ack`, { messageId: last.id }).catch(() => {});
+  emit('unread');
+}
+
+// ===================================================================== atalhos de teclado
+export const SHORTCUTS = [
+  ['Navegação', [
+    [['Ctrl', 'K'], 'Troca rápida: ir para qualquer servidor, canal ou conversa'],
+    [['Ctrl', '/'], 'Mostrar esta lista de atalhos'],
+    [['Esc'], 'Fechar janela, menu ou painel aberto'],
+  ]],
+  ['Mensagens', [
+    [['Enter'], 'Enviar a mensagem'],
+    [['Shift', 'Enter'], 'Nova linha'],
+    [['↑'], 'Com o campo vazio: editar sua última mensagem'],
+    [['Esc'], 'Cancelar resposta ou edição; com o campo vazio, marcar o canal como lido'],
+    [['@'], 'Mencionar alguém (↑ ↓ e Enter escolhem)'],
+  ]],
+  ['Chamadas', [
+    [['Enter'], 'Num bloco da chamada: destacar / tirar do destaque'],
+    [['F'], 'Num bloco com vídeo: tela cheia'],
+  ]],
+];
+export function shortcutsList() {
+  return h('div', { class: 'shortcuts' }, SHORTCUTS.map(([title, rows]) => h('section', {},
+    h('h4', { text: title }),
+    rows.map(([keys, text]) => h('div', { class: 'shortcut' }, h('span', { text }), h('span', { class: 'keys' }, keys.map((k) => h('kbd', { class: 'kbd', text: k }))))))));
+}
+export function openShortcuts() {
+  if (document.querySelector('.shortcuts-modal')) return;
+  modal({ title: 'Atalhos de teclado', cls: 'shortcuts-modal', body: shortcutsList(), actions: [{ label: 'Fechar', kind: 'primary' }] });
 }
 
 function setupDrop(area) {
@@ -751,7 +911,9 @@ function addMessageLocal(m) {
   const stick = atBottom() || m.author?.id === S.me.id;
   const prev = st.list[st.list.length - 2];
   if (prev && !sameDay(prev.createdAt, m.createdAt)) C.list.append(h('div', { class: 'day-divider' }, h('span', { text: fmtLongDate(m.createdAt) })));
+  m.fresh = true; // chegou agora: entra com uma animação curta (só desta vez)
   C.list.append(messageEl(m, isGrouped(prev, m)));
+  delete m.fresh;
   if (stick) scrollToBottom();
   else C.newBar.classList.remove('hidden');
 }
@@ -763,7 +925,8 @@ export function receiveMessage(m) {
   S.lastMessageIds.set(m.channelId, Math.max(S.lastMessageIds.get(m.channelId) || 0, m.id));
   if (!st || !st.loaded) return false;
   if (st.list.some((x) => x.id === m.id)) return C?.channelId === m.channelId;
-  const pi = m.nonce ? st.list.findIndex((x) => x.pending && x.nonce === m.nonce) : -1;
+  // A mensagem que este aparelho enviou (pendente ou marcada com erro) é trocada pela versão do servidor.
+  const pi = m.nonce ? st.list.findIndex((x) => (x.pending || x.failed) && x.nonce === m.nonce) : -1;
   if (pi >= 0) {
     st.list[pi] = m;
     if (C?.channelId === m.channelId) {
@@ -813,6 +976,7 @@ export function reactionEvent({ messageId, channelId, emoji, userId }, add) {
   if (add) {
     if (!r) { r = { emoji, count: 0, me: false }; m.reactions.push(r); }
     r.count++;
+    r.pop = true;
     if (userId === S.me.id) r.me = true;
   } else if (r) {
     r.count--;

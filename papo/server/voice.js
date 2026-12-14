@@ -58,11 +58,11 @@ export function join(channel, userId, connId, opts = {}) {
     return { rejoined: true, participants: roomUsers(channel.id) };
   }
   let room = rooms.get(channel.id);
-  const limitN = channel.type === 'dm' ? 2 : config.maxVoicePerRoom;
-  if (room && room.users.size >= limitN) return { full: true };
+  const limitN = channel.type === 'dm' ? 2 : (channel.user_limit > 0 ? channel.user_limit : config.maxVoicePerRoom);
+  if (room && room.users.size >= limitN && !opts.bypassLimit) return { full: true };
   if (prev != null) leave(userId);
   if (!room) {
-    room = { channel: { id: channel.id, type: channel.type, server_id: channel.server_id }, users: new Map() };
+    room = { channel: { id: channel.id, type: channel.type, server_id: channel.server_id, user_limit: channel.user_limit || 0, screen_user_limit: channel.screen_user_limit || 2 }, users: new Map() };
     rooms.set(channel.id, room);
   }
   const state = {

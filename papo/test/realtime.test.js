@@ -175,6 +175,68 @@ describe('chamadas de voz e vídeo (sinalização WebRTC)', () => {
     A.disconnect(); B.disconnect();
   });
 
+  test('vídeo: quem só RECEBE (sem câmera) responde normalmente; só quem ENVIA vídeo precisa de câmera ou tela ligada', async () => {
+    const { owner: A, guests: [B], voice } = await sala(2);
+    await A.connect(); await B.connect();
+    await A.post('/api/voice/join', { channelId: voice.id });
+    await B.post('/api/voice/join', { channelId: voice.id });
+    // SDP no formato do Chrome: áudio + vídeo; `dir` = direção da seção de vídeo (null = sem atributo).
+    const sdp = (dir, { port = 9, session = null } = {}) => [
+      'v=0', 'o=- 4611731400430051336 2 IN IP4 127.0.0.1', 's=-', 't=0 0', session && `a=${session}`, 'a=group:BUNDLE 0 1',
+      'm=audio 9 UDP/TLS/RTP/SAVPF 111', 'c=IN IP4 0.0.0.0', 'a=mid:0', 'a=sendrecv', 'a=rtpmap:111 opus/48000/2',
+      `m=video ${port} UDP/TLS/RTP/SAVPF 96`, 'c=IN IP4 0.0.0.0', 'a=mid:1', dir && `a=${dir}`, 'a=rtpmap:96 VP8/90000', '',
+    ].filter((x) => x != null).join('\r\n');
+    const send = (who, to, type, s) => who.api('POST', '/api/voice/signal', { to, data: { description: { type, sdp: s } } });
+
+    // A liga a câmera e oferece vídeo (sendrecv): permitido
+    await A.post('/api/voice/state', { video: true, camStream: 'cam-a' });
+    assert.equal((await send(A, B.me.id, 'offer', sdp('sendrecv'))).status, 200);
+    await B.waitFor('rtc_signal', (d) => d.from === A.me.id && d.data.description?.type === 'offer');
+    // B, SEM câmera, responde só recebendo (recvonly): precisa passar — era isso que travava o vídeo
+    assert.equal((await send(B, A.me.id, 'answer', sdp('recvonly'))).status, 200);
+    const ans = await A.waitFor('rtc_signal', (d) => d.from === B.me.id && d.data.description?.type === 'answer');
+    assert.match(ans.data.description.sdp, /a=mid:1\r\na=recvonly/, 'a resposta chega intacta do outro lado');
+    // outras formas de "não enviar" também passam
+    assert.equal((await send(B, A.me.id, 'answer', sdp('inactive'))).status, 200, 'inactive');
+    assert.equal((await send(B, A.me.id, 'answer', sdp(null, { session: 'recvonly' }))).status, 200, 'direção na sessão');
+    assert.equal((await send(B, A.me.id, 'offer', sdp('sendrecv', { port: 0 }))).status, 200, 'seção de vídeo desativada (porta 0)');
+    // B tentando ENVIAR vídeo sem câmera nem tela: recusado (sendrecv, sendonly ou sem atributo = sendrecv)
+    for (const dir of ['sendrecv', 'sendonly', null]) {
+      const r = await send(B, A.me.id, 'offer', sdp(dir));
+      assert.equal(r.status, 403, `B sem câmera enviando vídeo (${dir || 'sem atributo'})`);
+    }
+    assert.equal((await send(B, A.me.id, 'offer', sdp('recvonly', { session: 'sendrecv' }))).status, 200, 'a direção da seção vale mais que a da sessão');
+    // B compartilha a tela (sem câmera): pode enviar vídeo
+    await B.post('/api/voice/state', { screen: true, screenStream: 'tela-b' });
+    assert.equal((await send(B, A.me.id, 'offer', sdp('sendrecv'))).status, 200, 'tela ligada permite enviar');
+    // B para a tela: volta a ser recusado
+    await B.post('/api/voice/state', { screen: false });
+    assert.equal((await send(B, A.me.id, 'offer', sdp('sendonly'))).status, 403);
+    // A desliga a câmera e continua recebendo o vídeo de quem tiver (recvonly passa)
+    await A.post('/api/voice/state', { video: false });
+    assert.equal((await send(A, B.me.id, 'answer', sdp('recvonly'))).status, 200);
+    await A.post('/api/voice/leave'); await B.post('/api/voice/leave');
+    A.disconnect(); B.disconnect();
+  });
+
+  test('vídeo na chamada privada (DM): quem recebe sem câmera responde; quem envia precisa ligar a câmera', async () => {
+    const A = await newUser('dmv');
+    const B = await newUser('dmw');
+    await A.post('/api/friends/request', { userId: B.me.id });
+    await B.post(`/api/friends/${A.me.id}/accept`);
+    const { dm } = await A.post('/api/dms', { userId: B.me.id });
+    await A.connect(); await B.connect();
+    await A.post('/api/voice/join', { channelId: dm.id });
+    await B.post('/api/voice/join', { channelId: dm.id });
+    const video = (dir) => `v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:0\r\na=${dir}\r\n`;
+    assert.equal((await A.api('POST', '/api/voice/signal', { to: B.me.id, data: { description: { type: 'offer', sdp: video('sendrecv') } } })).status, 403);
+    await A.post('/api/voice/state', { video: true, camStream: 'cam-dm' });
+    assert.equal((await A.api('POST', '/api/voice/signal', { to: B.me.id, data: { description: { type: 'offer', sdp: video('sendrecv') } } })).status, 200);
+    assert.equal((await B.api('POST', '/api/voice/signal', { to: A.me.id, data: { description: { type: 'answer', sdp: video('recvonly') } } })).status, 200);
+    await A.post('/api/voice/leave'); await B.post('/api/voice/leave');
+    A.disconnect(); B.disconnect();
+  });
+
   test('sala cheia (limite configurado = 3) e quem não é membro não entra', async () => {
     const { owner, guests, voice, server } = await sala(4);
     const [g1, g2, g3] = guests;
@@ -222,6 +284,11 @@ describe('chamadas de voz e vídeo (sinalização WebRTC)', () => {
     // vídeo na chamada privada
     await A.post('/api/voice/state', { video: true, camStream: 'cam-a' });
     assert.equal((await B.waitFor('voice_state', (d) => d.userId === A.me.id && d.state?.video)).state.camStream, 'cam-a');
+    // compartilhar tela e reativar o microfone também funcionam na chamada privada
+    await B.post('/api/voice/state', { screen: true, screenStream: 'tela-b' });
+    assert.equal((await A.waitFor('voice_state', (d) => d.userId === B.me.id && d.state?.screen)).state.screenStream, 'tela-b');
+    await A.post('/api/voice/state', { muted: true });
+    await A.post('/api/voice/state', { muted: false });
     await A.post('/api/voice/leave'); await B.post('/api/voice/leave');
 
     // bloqueado não consegue ligar
@@ -250,5 +317,135 @@ describe('chamadas de voz e vídeo (sinalização WebRTC)', () => {
     }
     assert.equal((await owner.get(`/api/voice/${voice.id}`)).participants.length, 0);
     owner.disconnect(); B.disconnect();
+  });
+});
+
+describe('atividade atual (Rich Presence)', () => {
+  const jogo = { type: 'playing', name: 'Xadrez Online', details: 'Partida ranqueada', source: 'auto', startedAt: Date.now() - 60_000 };
+
+  test('definir: amigos e membros em comum veem em tempo real e no perfil; desconhecidos não; limpar some para todos', async () => {
+    const { owner: A, guests: [B], server } = await sala(2);
+    const amigo = await newUser('ami');
+    const estranho = await newUser('est');
+    await amigo.post('/api/friends/request', { userId: A.me.id });
+    await A.post(`/api/friends/${amigo.me.id}/accept`);
+    // sem conexão em tempo real não dá para definir (a atividade pertence ao app/aba aberto)
+    assert.equal((await A.api('PUT', '/api/me/activity', jogo)).status, 409);
+    for (const c of [A, B, amigo, estranho]) await c.connect();
+
+    const r = await A.put('/api/me/activity', { ...jogo, lixo: '<script>' });
+    assert.equal(r.activity.name, 'Xadrez Online');
+    assert.equal(r.activity.lixo, undefined, 'campos desconhecidos são descartados');
+    for (const c of [B, amigo]) {
+      const ev = await c.waitFor('activity', (d) => d.userId === A.me.id && d.activity);
+      assert.equal(ev.activity.type, 'playing');
+      assert.equal(ev.activity.details, 'Partida ranqueada');
+      assert.equal(ev.activity.startedAt, jogo.startedAt);
+    }
+    assert.equal((await A.waitFor('activity', (d) => d.userId === A.me.id)).activity.name, 'Xadrez Online', 'os outros aparelhos da pessoa também sabem');
+    await sleep(300);
+    assert.equal(estranho.events.some((e) => e.t === 'activity'), false, 'quem não tem relação não recebe');
+    // aparece no perfil, na lista de membros e na carga inicial de quem pode ver
+    assert.equal((await B.get(`/api/users/${A.me.id}`)).user.activity.name, 'Xadrez Online');
+    assert.equal((await B.get(`/api/servers/${server.id}/members`)).members.find((m) => m.userId === A.me.id).user.activity.name, 'Xadrez Online');
+    assert.equal((await A.get('/api/bootstrap')).user.activity.name, 'Xadrez Online');
+
+    // validação
+    for (const bad of [{ type: 'hackeando', name: 'x' }, { type: 'playing', name: '' }, { type: 'playing', name: 'x'.repeat(81) },
+      { type: 'playing', name: 'x', startedAt: Date.now() + 3600_000 }, { type: 'listening', name: 'x', startedAt: 1, endsAt: 2 },
+      { type: 'listening', name: 'x', endsAt: Date.now() + 1000 }, [1, 2]]) {
+      assert.equal((await A.api('PUT', '/api/me/activity', bad)).status, 400, JSON.stringify(bad));
+    }
+    // limpar
+    await A.del('/api/me/activity');
+    assert.equal((await B.waitFor('activity', (d) => d.userId === A.me.id && d.activity === null)).activity, null);
+    assert.equal((await B.get(`/api/users/${A.me.id}`)).user.activity, null);
+    for (const c of [A, B, amigo, estranho]) c.disconnect();
+  });
+
+  test('invisível esconde a atividade; voltar a mostra; fechar o app que a definiu apaga; vários aparelhos', async () => {
+    const { owner: A, guests: [B] } = await sala(2);
+    const celularA = new Client(app.base, 'celular');
+    await celularA.login(A.username, A.password);
+    await A.connect(); await B.connect(); await celularA.connect();
+
+    await A.put('/api/me/activity', jogo);
+    await B.waitFor('activity', (d) => d.userId === A.me.id && d.activity?.name === 'Xadrez Online');
+    // invisível: some para os outros (o evento de presença já vem sem atividade); a própria pessoa continua vendo
+    await A.patch('/api/me', { presence: 'invisible' });
+    const off = await B.waitFor('presence', (d) => d.userId === A.me.id && d.presence === 'offline');
+    assert.equal(off.activity, null);
+    assert.equal((await B.get(`/api/users/${A.me.id}`)).user.activity, null);
+    assert.equal((await A.get(`/api/users/${A.me.id}`)).user.activity.name, 'Xadrez Online');
+    await A.patch('/api/me', { presence: 'online' });
+    const on = await B.waitFor('presence', (d) => d.userId === A.me.id && d.presence === 'online');
+    assert.equal(on.activity.name, 'Xadrez Online');
+
+    // o celular define música por último: ela passa a valer
+    await celularA.put('/api/me/activity', { type: 'listening', name: 'Garota de Ipanema', details: 'Tom Jobim', app: 'Spotify', startedAt: Date.now() - 30_000, endsAt: Date.now() + 120_000 });
+    assert.equal((await B.waitFor('activity', (d) => d.userId === A.me.id && d.activity?.type === 'listening')).activity.app, 'Spotify');
+    // fechou o celular: volta a valer a atividade do computador
+    celularA.disconnect();
+    assert.equal((await B.waitFor('activity', (d) => d.userId === A.me.id && d.activity?.type === 'playing')).activity.name, 'Xadrez Online');
+    // fechou o computador também: não sobra atividade
+    A.disconnect();
+    assert.equal((await B.waitFor('activity', (d) => d.userId === A.me.id && d.activity === null)).activity, null);
+    B.disconnect();
+  });
+
+  test('"parar de compartilhar em todos os aparelhos" (?all=1) apaga a atividade de todas as conexões', async () => {
+    const { owner: A, guests: [B] } = await sala(2);
+    const celularA = new Client(app.base, 'celular');
+    await celularA.login(A.username, A.password);
+    await A.connect(); await B.connect(); await celularA.connect();
+    await A.put('/api/me/activity', jogo);
+    await celularA.put('/api/me/activity', { type: 'custom', name: 'Estudando para a prova' });
+    await B.waitFor('activity', (d) => d.userId === A.me.id && d.activity?.type === 'custom');
+    await celularA.del('/api/me/activity?all=1');
+    assert.equal((await B.waitFor('activity', (d) => d.userId === A.me.id && d.activity === null)).activity, null);
+    assert.equal((await B.get(`/api/users/${A.me.id}`)).user.activity, null);
+    for (const c of [A, B, celularA]) c.disconnect();
+  });
+});
+
+describe('preferências da conta (todos os aparelhos)', () => {
+  test('gravar, sincronizar com os outros aparelhos em tempo real, validar e voltar ao padrão', async () => {
+    const { owner: A, guests: [B] } = await sala(2);
+    const celularA = new Client(app.base, 'celular');
+    await celularA.login(A.username, A.password);
+    await A.connect(); await celularA.connect(); await B.connect();
+    assert.deepEqual((await A.get('/api/me')).user.settings, {}, 'conta nova começa sem preferências (padrões do app)');
+
+    const r = await A.patch('/api/me', { settings: { appearance: { theme: 'darker', density: 'compact', scale: 110, fontSize: 16, motion: 'reduce', timeFormat: '12h' } } });
+    assert.deepEqual(r.user.settings.appearance, { theme: 'darker', density: 'compact', scale: 110, fontSize: 16, motion: 'reduce', timeFormat: '12h' });
+    // o outro aparelho recebe na hora
+    const ev = await celularA.waitFor('me_update', (d) => d.settings?.appearance?.theme === 'darker');
+    assert.equal(ev.settings.appearance.scale, 110);
+    // alteração parcial não apaga o resto; null volta ao padrão
+    await A.patch('/api/me', { settings: { appearance: { theme: 'light', fontSize: null } } });
+    const s = (await celularA.get('/api/me')).user.settings.appearance;
+    assert.equal(s.theme, 'light');
+    assert.equal(s.density, 'compact');
+    assert.equal('fontSize' in s, false);
+    // privacidade da atividade também sincroniza
+    await A.patch('/api/me', { settings: { activity: { share: false, customGames: [{ exe: 'MeuJogo.EXE', name: 'Meu Jogo' }] } } });
+    assert.deepEqual((await A.get('/api/me')).user.settings.activity, { share: false, customGames: [{ exe: 'meujogo.exe', name: 'Meu Jogo' }] });
+    // ninguém mais fica sabendo (preferências são privadas e não geram aviso para os outros)
+    await sleep(300);
+    assert.equal(B.events.some((e) => e.t === 'user_update' && e.d.id === A.me.id), false);
+    assert.equal(JSON.stringify((await B.get(`/api/users/${A.me.id}`)).user).includes('settings'), false);
+    // validação: só valores conhecidos
+    for (const bad of [
+      { appearance: { theme: 'neon' } }, { appearance: { scale: 83 } }, { appearance: { scale: 200 } }, { appearance: { fontSize: 30 } },
+      { appearance: { density: 'enorme' } }, { appearance: { inventado: 1 } }, { secaoNova: { x: 1 } }, { activity: { share: 'sim' } },
+      { activity: { customGames: [{ exe: '../../windows/system32/cmd', name: 'x' }] } }, { activity: { customGames: [{ exe: 'a.exe', name: '' }] } },
+      [1, 2], 'tema escuro',
+    ]) {
+      assert.equal((await A.api('PATCH', '/api/me', { settings: bad })).status, 400, JSON.stringify(bad));
+    }
+    assert.equal((await A.get('/api/me')).user.settings.appearance.theme, 'light', 'nada mudou depois das tentativas inválidas');
+    // exportação de dados (LGPD) inclui as preferências
+    assert.equal((await A.get('/api/me/export')).conta.configuracoes.appearance.theme, 'light');
+    for (const c of [A, B, celularA]) c.disconnect();
   });
 });

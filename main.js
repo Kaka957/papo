@@ -4,14 +4,16 @@
 // (variável de ambiente), da escolha da pessoa (primeiro uso) ou do instalador (app-config.json).
 //
 // Só para desenvolvimento: `npm run start:local` sobe o servidor da pasta ./papo (PGlite) e abre nele.
-const { app, BrowserWindow, Menu, shell, session, desktopCapturer, dialog, ipcMain, net } = require('electron');
+const { app, BrowserWindow, Menu, Tray, nativeImage, shell, session, desktopCapturer, dialog, ipcMain, net } = require('electron');
 const { spawn } = require('node:child_process');
 const path = require('node:path');
 const net_ = require('node:net');
 const fs = require('node:fs');
+const crypto = require('node:crypto');
 const { fileURLToPath } = require('node:url');
 const { normalizeAppUrl, resolveAppUrl } = require('./desktop/appurl.js');
 const { setupUpdater } = require('./desktop/updater.js');
+const { ActivityDetector } = require('./desktop/activity.js');
 
 const LOCAL_MODE = !app.isPackaged && (process.argv.includes('--local') || process.env.PAPO_LOCAL === '1');
 const PAGES_DIR = path.join(__dirname, 'desktop', 'pages');
@@ -21,9 +23,13 @@ let child = null; // servidor local (só no modo de desenvolvimento)
 let appOrigin = ''; // origem do servidor Papo aberto na janela
 let quitting = false;
 let updater = null;
+let tray = null;
+
+// Windows só mostra notificações de um aplicativo que tenha identificador próprio (o mesmo appId do instalador).
+app.setAppUserModelId('br.papo.desktop');
 
 if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
-app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+app.on('second-instance', () => showWindow());
 
 // ------------------------------------------------------------------ configuração
 function readJson(file) {
@@ -39,6 +45,25 @@ function saveUserConfig(patch) {
   fs.renameSync(f + '.tmp', f);
 }
 const serverLocked = () => !!bundled.lockServer && !!resolveAppUrl({ bundled }).url;
+
+// ------------------------------------------------------------------ modo do dono (menu Arquivo/Exibir/Ajuda, DevTools)
+// Para as pessoas que instalam o Papo, a janela NÃO tem menu (apertar Alt não mostra nada) e as ferramentas de
+// desenvolvedor ficam desligadas. O modo do dono liga isso, e só vale quando:
+//  - o app roda direto do código-fonte (`npm start`, não instalado), ou
+//  - o app instalado foi aberto com a senha do dono: variável PAPO_ADMIN_KEY=<sua senha>, cujo hash SHA-256
+//    foi gravado no build (PAPO_ADMIN_KEY_HASH). Quem não tem a senha não consegue ligar, e o hash não revela a senha.
+// Importante: isto protege contra o uso comum. Ninguém consegue impedir 100% quem tem controle total do próprio PC;
+// por isso nada realmente sensível fica no app: administração e segredos ficam no SERVIDOR.
+function isOwnerMode() {
+  if (!app.isPackaged) return true;
+  const expected = String(bundled.adminKeyHash || '').toLowerCase();
+  const key = process.env.PAPO_ADMIN_KEY || '';
+  if (!/^[a-f0-9]{64}$/.test(expected) || !key) return false;
+  const got = crypto.createHash('sha256').update(key, 'utf8').digest();
+  return crypto.timingSafeEqual(got, Buffer.from(expected, 'hex'));
+}
+const OWNER = isOwnerMode();
+
 function configuredServer() {
   if (LOCAL_MODE) return { url: appOrigin, source: 'local' };
   return resolveAppUrl({ env: process.env, user: readJson(userConfigFile()), bundled });
@@ -98,6 +123,33 @@ handle('papo:save-server', async (input) => {
 handle('papo:retry', () => { appOrigin = configuredServer().url; openApp(); return { ok: true }; });
 handle('papo:quit', () => { app.quit(); });
 
+// Clique numa notificação: traz a janela do Papo para a frente. Só o site do Papo aberto na janela pode pedir isso,
+// e a ponte (papoNative.focus) não aceita nenhum dado, só mostra a própria janela.
+ipcMain.on('papo:focus-window', (event) => {
+  if (!appOrigin || originOf(event.senderFrame?.url || '') !== appOrigin) return;
+  showWindow();
+});
+
+// ------------------------------------------------------------------ atividade automática (Rich Presence)
+// Desligada por padrão: o detector só é criado quando o site do Papo pede (a pessoa ligou em Configurações >
+// Atividades). Só o site do Papo aberto na janela pode configurar ou receber o que foi detectado.
+let detector = null;
+const getDetector = () => (detector ??= new ActivityDetector({ onChange: sendActivity }));
+function sendActivity(state) {
+  if (!win || win.isDestroyed() || !appOrigin || originOf(win.webContents.getURL()) !== appOrigin) return;
+  win.webContents.send('papo:activity', state);
+}
+function appHandle(channel, fn) {
+  ipcMain.handle(channel, (event, ...args) => {
+    if (!appOrigin || originOf(event.senderFrame?.url || '') !== appOrigin) throw new Error('Não autorizado.');
+    return fn(...args);
+  });
+}
+appHandle('papo:activity:configure', (opts) => getDetector().configure(opts && typeof opts === 'object' ? opts : {}));
+appHandle('papo:activity:state', () => (detector ? detector.state() : { supported: process.platform === 'win32', enabled: false, game: null, music: null, error: null }));
+appHandle('papo:activity:processes', () => getDetector().processNames());
+app.on('will-quit', () => { detector?.dispose(); detector = null; });
+
 // ------------------------------------------------------------------ servidor local (só desenvolvimento)
 function portFree(port, host) {
   return new Promise((resolve) => {
@@ -135,41 +187,123 @@ function startLocalServer(port) {
 
 // ------------------------------------------------------------------ permissões e compartilhamento de tela
 function originOf(url) { try { return new URL(url).origin; } catch { return ''; } }
+
+// Seletor de compartilhamento (janela local, modal sobre o Papo). Só uma escolha por vez.
+let picker = null; // { win, sources: Map(id -> DesktopCapturerSource), resolve }
+function pickScreenSource() {
+  if (picker) { picker.win.focus(); return Promise.resolve(null); }
+  return new Promise((resolve) => {
+    const pw = new BrowserWindow({
+      parent: win || undefined, modal: !!win, show: false, width: 860, height: 620, minWidth: 560, minHeight: 440,
+      backgroundColor: '#13141c', title: 'Compartilhar tela — Papo', icon: path.join(__dirname, 'build', 'icon.png'),
+      minimizable: false, maximizable: false, autoHideMenuBar: true,
+      webPreferences: { preload: path.join(__dirname, 'desktop', 'picker-preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, devTools: OWNER },
+    });
+    pw.removeMenu();
+    picker = { win: pw, sources: new Map(), resolve };
+    const end = (source) => {
+      if (!picker || picker.win !== pw) return;
+      picker = null;
+      resolve(source || null);
+      if (!pw.isDestroyed()) pw.close();
+    };
+    picker.end = end;
+    pw.on('closed', () => end(null)); // fechou no X = cancelar
+    pw.webContents.on('will-navigate', (e) => e.preventDefault());
+    pw.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    pw.once('ready-to-show', () => pw.show());
+    pw.loadFile(path.join(PAGES_DIR, 'picker.html'));
+  });
+}
+// IPC do seletor: só a própria janela do seletor pode chamar.
+function pickerHandle(channel, fn) {
+  ipcMain.handle(channel, (event, ...args) => {
+    if (!picker || event.sender !== picker.win.webContents) throw new Error('Não autorizado.');
+    return fn(...args);
+  });
+}
+pickerHandle('papo:picker:sources', async () => {
+  const own = picker.win.getMediaSourceId?.(); // o próprio seletor não aparece na lista
+  const list = (await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 480, height: 270 }, fetchWindowIcons: true }))
+    .filter((s) => s.name && s.id !== own);
+  if (!picker) return [];
+  picker.sources = new Map(list.map((s) => [s.id, s]));
+  const screens = list.filter((s) => s.id.startsWith('screen'));
+  return list.map((s) => {
+    const kind = s.id.startsWith('screen') ? 'screen' : 'window';
+    const name = kind === 'screen' ? (screens.length > 1 ? `Tela ${screens.indexOf(s) + 1}` : 'Tela inteira') : s.name.slice(0, 120);
+    return {
+      id: s.id, kind, name,
+      thumbnail: s.thumbnail && !s.thumbnail.isEmpty() ? s.thumbnail.toDataURL() : null,
+      icon: s.appIcon && !s.appIcon.isEmpty() ? s.appIcon.resize({ width: 32, height: 32 }).toDataURL() : null,
+    };
+  });
+});
+pickerHandle('papo:picker:choose', (id) => { const s = picker.sources.get(id); if (s) picker.end(s); return !!s; });
+pickerHandle('papo:picker:cancel', () => { picker.end(null); return true; });
+
 function setupSession() {
   const ses = session.defaultSession;
-  const allowed = new Set(['media', 'display-capture', 'notifications', 'fullscreen']);
+  const allowed = new Set(['media', 'display-capture', 'notifications', 'fullscreen', 'speaker-selection']);
   // Câmera, microfone, tela e notificações: só para o servidor do Papo aberto na janela. Nenhum outro site, nenhuma tela local.
   ses.setPermissionRequestHandler((wc, permission, cb, details) => {
     cb(allowed.has(permission) && !!appOrigin && originOf(details?.requestingUrl || wc.getURL()) === appOrigin);
   });
-  ses.setPermissionCheckHandler((wc, permission, requestingOrigin) => allowed.has(permission) && !!appOrigin && requestingOrigin === appOrigin);
+  // O Electron entrega a origem de quem pergunta às vezes com "/" no fim ("https://site/"). Comparar o texto cru
+  // fazia a checagem falhar: o Chromium achava que não havia permissão de microfone e escondia os nomes e a lista
+  // de dispositivos de áudio. Por isso comparamos só a origem normalizada.
+  ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => {
+    if (!allowed.has(permission) || !appOrigin) return false;
+    return originOf(requestingOrigin || details?.requestingUrl || wc?.getURL?.() || '') === appOrigin;
+  });
 
-  // Compartilhar tela: o Electron não tem seletor nativo no Windows, então mostramos um menu simples.
+  // Compartilhar tela: o Electron não tem seletor nativo no Windows, então abrimos o seletor do Papo
+  // (desktop/pages/picker.html) com miniaturas reais. As miniaturas ficam nessa tela local; o site só recebe
+  // a tela/janela que a pessoa escolher.
   ses.setDisplayMediaRequestHandler(async (request, callback) => {
     let done = false;
     const finish = (arg) => { if (done) return; done = true; try { callback(arg); } catch { /* ignorar */ } };
     if (originOf(request.securityOrigin || '') !== appOrigin) return finish({});
     try {
-      const sources = (await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 48, height: 48 } }))
-        .filter((s) => s.name).slice(0, 15);
-      if (!sources.length) return finish({});
-      const pick = (s) => () => {
-        const res = { video: s };
-        if (request.audioRequested) res.audio = 'loopback';
-        finish(res);
-      };
-      const template = sources.map((s) => ({
-        label: (s.id.startsWith('screen') ? '🖥 ' : '🗔 ') + s.name.slice(0, 60),
-        click: pick(s),
-      }));
-      template.push({ type: 'separator' }, { label: 'Cancelar', click: () => finish({}) });
-      Menu.buildFromTemplate(template).popup({ window: win || undefined, callback: () => setTimeout(() => finish({}), 0) });
+      const source = await pickScreenSource();
+      if (!source) return finish({});
+      const res = { video: source };
+      if (request.audioRequested) res.audio = 'loopback';
+      finish(res);
     } catch { finish({}); }
   }, { useSystemPicker: false });
 }
 
+// ------------------------------------------------------------------ bandeja do sistema
+// Fechar a janela NÃO encerra o Papo: ele fica na bandeja (ao lado do relógio) para continuar avisando de novas mensagens.
+function showWindow() {
+  if (!win) { createWindow(); openApp(); return; }
+  if (!win.isVisible()) win.show();
+  if (win.isMinimized()) win.restore();
+  win.focus();
+}
+function setupTray() {
+  try {
+    const img = nativeImage.createFromPath(path.join(__dirname, 'build', 'icon.png')).resize({ width: 16, height: 16 });
+    tray = new Tray(img);
+  } catch { return; }
+  tray.setToolTip('Papo');
+  const build = () => Menu.buildFromTemplate([
+    { label: 'Abrir o Papo', click: showWindow },
+    { label: 'Iniciar com o Windows', type: 'checkbox', checked: app.getLoginItemSettings().openAtLogin,
+      click: (it) => app.setLoginItemSettings({ openAtLogin: it.checked, args: ['--hidden'] }) },
+    { type: 'separator' },
+    { label: 'Sair do Papo', click: () => { quitting = true; app.quit(); } },
+  ]);
+  tray.setContextMenu(build());
+  tray.on('click', showWindow);
+  tray.on('right-click', () => tray?.setContextMenu(build()));
+}
+
 // ------------------------------------------------------------------ menu e janela
 function setupMenu() {
+  // Pessoas comuns: sem menu nenhum (e sem os atalhos que vêm com ele, como Ctrl+R e zoom por menu).
+  if (!OWNER) { Menu.setApplicationMenu(null); return; }
   const canChange = !serverLocked() && !LOCAL_MODE;
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'Arquivo', submenu: [
@@ -181,11 +315,12 @@ function setupMenu() {
     { label: 'Exibir', submenu: [
       { role: 'reload', label: 'Recarregar' }, { role: 'togglefullscreen', label: 'Tela cheia' },
       { type: 'separator' }, { role: 'resetZoom', label: 'Zoom padrão' }, { role: 'zoomIn', label: 'Aumentar' }, { role: 'zoomOut', label: 'Diminuir' },
+      { type: 'separator' }, { role: 'toggleDevTools', label: 'Ferramentas do desenvolvedor (dono)' },
     ] },
     { label: 'Ajuda', submenu: [
       { label: 'Verificar atualizações', click: () => updater?.check() },
       { label: 'Sobre o Papo Desktop', click: () => dialog.showMessageBox(win || undefined, {
-        type: 'info', buttons: ['OK'], title: 'Papo Desktop', message: `Papo Desktop ${app.getVersion()}`,
+        type: 'info', buttons: ['OK'], title: 'Papo Desktop', message: `Papo Desktop ${app.getVersion()} (modo do dono)`,
         detail: `Servidor: ${appOrigin || '(não configurado)'}${LOCAL_MODE ? ' (modo de desenvolvimento local)' : ''}\nElectron ${process.versions.electron} · Chromium ${process.versions.chrome}`,
       }) },
     ] },
@@ -198,10 +333,19 @@ function createWindow() {
     backgroundColor: '#20212e',
     icon: path.join(__dirname, 'build', 'icon.png'),
     autoHideMenuBar: true,
+    show: !process.argv.includes('--hidden'), // iniciado com o Windows: abre direto na bandeja
     title: 'Papo',
-    webPreferences: { preload: path.join(__dirname, 'desktop', 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: true },
+    webPreferences: { preload: path.join(__dirname, 'desktop', 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: true, devTools: OWNER },
   });
   win.setMenuBarVisibility(false);
+  if (!OWNER) {
+    win.removeMenu(); // sem barra de menu: Alt não mostra nada
+    // Atalhos de ferramentas do desenvolvedor (F12, Ctrl+Shift+I/J/C) também ficam bloqueados.
+    win.webContents.on('before-input-event', (e, input) => {
+      const k = String(input.key || '').toLowerCase();
+      if (k === 'f12' || (input.control && input.shift && ['i', 'j', 'c'].includes(k))) e.preventDefault();
+    });
+  }
   const external = (url) => { if (/^https?:\/\//i.test(url)) shell.openExternal(url); };
   win.webContents.setWindowOpenHandler(({ url }) => { external(url); return { action: 'deny' }; });
   // A janela só navega dentro do servidor do Papo ou nas telas locais; qualquer outro endereço abre no navegador do sistema.
@@ -218,6 +362,8 @@ function createWindow() {
   });
   win.webContents.on('render-process-gone', (_e, d) => { if (d.reason !== 'clean-exit' && !quitting) showOffline('o processo da janela encerrou (' + d.reason + ')'); });
   win.on('page-title-updated', (e) => e.preventDefault()); // título fixo "Papo"
+  // Fechar (X) esconde na bandeja; para encerrar de verdade use "Sair do Papo" na bandeja.
+  win.on('close', (e) => { if (!quitting && tray && !win.isDestroyed()) { e.preventDefault(); win.hide(); } });
   win.on('closed', () => { win = null; });
 }
 
@@ -232,6 +378,7 @@ app.whenReady().then(async () => {
     }
     setupSession();
     setupMenu();
+    setupTray();
     createWindow();
     updater = setupUpdater({ app, dialog, getWindow: () => win, updateUrl: process.env.PAPO_UPDATE_URL || bundled.updateUrl });
     openApp();
@@ -241,5 +388,6 @@ app.whenReady().then(async () => {
   }
 });
 
-app.on('before-quit', () => { quitting = true; if (child && !child.killed) child.kill(); });
-app.on('window-all-closed', () => app.quit());
+app.on('session-end', () => { quitting = true; }); // desligar/sair do Windows não pode ser barrado pelo "fechar para a bandeja"
+app.on('before-quit', () => { quitting = true; tray?.destroy(); if (child && !child.killed) child.kill(); });
+app.on('window-all-closed', () => { if (!tray) app.quit(); });

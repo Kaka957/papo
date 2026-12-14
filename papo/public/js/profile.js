@@ -1,17 +1,22 @@
 // Cartão de perfil, menu de status e configurações do usuário.
-import { h, icon, iconBtn, clear, fmtLongDate } from './dom.js';
-import { S, ROLE_NAMES, nameOf, memberOf, putUser, emit, on, avatarUrl } from './state.js';
+import { h, icon, iconBtn, clear, fmtLongDate, fmtTime, initials, append } from './dom.js';
+import * as appearance from './appearance.js';
+import { S, ROLE_NAMES, PRESENCE_LABEL, nameOf, memberOf, putUser, emit, on, avatarUrl } from './state.js';
+import { activityCard, ACTIVITY_TYPES, native, getPrefs, setPrefs, getManual, setManual, detectedState, detectedActivity, stopEverywhere } from './activity.js';
 import { GET, POST, PATCH, DELETE, upload, fileUrl } from './api.js';
-import { avatarEl, popout, modal, toast, toastError, plusBadge, promptDialog, confirmDialog } from './ui.js';
+import { avatarEl, popout, modal, toast, toastError, plusBadge, promptDialog, confirmDialog, settingsMobile } from './ui.js';
+
+const BRAND = '#6b62f6'; // cor padrão do banner e das cores de perfil
 import { go } from './nav.js';
 import * as voice from './voice.js';
+import * as notif from './notifications.js';
 import { friendState, requestFriend, acceptFriend, removeFriend, blockUser, unblockUser } from './friends.js';
 
 // ===================================================================== cartão de perfil
 function bannerEl(u, tall) {
   const b = h('div', { class: ['pc-banner', tall && 'tall'] });
   if (u.banner) b.append(h('img', { src: fileUrl(u.banner), alt: '' }));
-  else b.style.setProperty('background-color', u.accentColor || '#5b5fd6');
+  else b.style.setProperty('background-color', u.accentColor || BRAND);
   return b;
 }
 
@@ -30,6 +35,7 @@ export function profileCardContent(u, { serverId = null, mutual = null, compact 
         shown !== u.displayName ? [h('span', { text: u.displayName }), ' · '] : null,
         h('span', { text: '@' + u.username })),
       u.customStatus ? h('div', { class: 'pc-status', text: u.customStatus }) : null,
+      u.activity && (isMe || (u.presence || 'offline') !== 'offline') ? activityCard(u.activity) : null,
       h('div', { class: 'pc-divider' }),
       u.bio ? [h('h4', { text: 'Sobre mim' }), h('p', { class: 'pc-bio', text: u.bio })] : null,
       h('h4', { text: 'Membro do Papo desde' }),
@@ -45,9 +51,65 @@ export function profileCardContent(u, { serverId = null, mutual = null, compact 
             friendState(u.id) === 'blocked' ? null
               : h('button', { class: 'btn primary block', type: 'button', attrs: { 'data-testid': 'send-dm' }, text: 'Enviar mensagem', on: { click: () => openDmWith(u.id) } }),
             friendActions(u),
-          ])));
+          ],
+        h('button', { class: 'pc-full-link', type: 'button', text: 'Ver perfil completo', attrs: { 'data-testid': 'open-full-profile' }, on: { click: () => { import('./ui.js').then((ui) => ui.closePopout()); openFullProfile(u.id, serverId); } } }))));
   return card;
 }
+
+// ===================================================================== perfil completo
+/** Perfil em tela grande: banner, ações, atividade, "sobre mim", datas e servidores em comum. */
+export async function openFullProfile(userId, serverId = null) {
+  let u = userId === S.me.id ? S.me : S.users.get(userId);
+  if (!u) return;
+  const isMe = userId === S.me.id;
+  const body = h('div', { class: 'fp' });
+  const m = modal({ cls: 'profile-modal', body });
+  const paint = (mutual) => {
+    clear(body);
+    const member = serverId ? memberOf(serverId, u.id) : null;
+    const shown = serverId ? nameOf(u.id, serverId) : u.displayName;
+    const presence = isMe ? (S.me.presenceSetting === 'invisible' ? 'offline' : S.me.presenceSetting) : (u.presence || 'offline');
+    const actions = h('div', { class: 'fp-actions' });
+    if (isMe) actions.append(h('button', { class: 'btn primary small', type: 'button', text: 'Editar perfil', on: { click: () => { m.close(); openUserSettings('perfil'); } } }));
+    else if (friendState(u.id) !== 'blocked') actions.append(h('button', { class: 'btn primary small', type: 'button', attrs: { 'data-testid': 'fp-send-dm' }, on: { click: () => { m.close(); openDmWith(u.id); } } }, icon('message', 16), 'Mensagem'));
+    if (!isMe) actions.append(friendActions(u));
+    const mutualList = (mutual || []).map((s) => S.servers.get(s.id) || s);
+    append(body, [ // (o append do dom.js ignora null; o nativo escreveria "null")
+      bannerEl(u, true),
+      h('div', { class: 'fp-top' },
+        avatarEl(isMe ? S.me : u, 104, { presence: true, cls: 'pc-avatar' }),
+        actions),
+      h('div', { class: 'fp-names' },
+        h('h2', { class: 'fp-name', style: { color: u.plus && u.nameColor ? u.nameColor : null } }, shown, u.plus ? plusBadge() : null),
+        h('div', { class: 'pc-username' }, shown !== u.displayName ? [h('span', { text: u.displayName }), ' · '] : null, h('span', { text: '@' + u.username }),
+          h('span', { class: ['fp-presence', presence] }, h('i'), (PRESENCE_LABEL[presence] || 'Offline')))),
+      u.customStatus ? h('div', { class: 'pc-status', text: u.customStatus }) : null,
+      h('div', { class: 'fp-grid' },
+        h('div', { class: 'fp-col' },
+          u.activity && (isMe || presence !== 'offline') ? [h('h4', { text: 'Atividade' }), activityCard(u.activity)] : null,
+          h('h4', { text: 'Sobre mim' }),
+          u.bio ? h('p', { class: 'pc-bio', text: u.bio }) : h('p', { class: 'muted small', text: isMe ? 'Você ainda não escreveu nada sobre você.' : 'Nada por aqui ainda.' }),
+          h('h4', { text: 'Membro do Papo desde' }), h('p', { class: 'pc-text', text: fmtLongDate(u.createdAt) }),
+          member ? [h('h4', { text: 'Neste servidor' }), h('div', { class: 'pc-roles' },
+            h('span', { class: ['role-pill', member.role] }, h('i'), ROLE_NAMES[member.role]),
+            h('span', { class: 'muted small', text: 'desde ' + fmtLongDate(member.joinedAt) }))] : null),
+        isMe ? null : h('div', { class: 'fp-col' },
+          h('h4', { text: mutual ? `Servidores em comum — ${mutualList.length}` : 'Servidores em comum' }),
+          !mutual ? h('p', { class: 'muted small', text: 'Carregando…' })
+            : !mutualList.length ? h('p', { class: 'muted small', text: 'Nenhum servidor em comum.' })
+              : h('div', { class: 'fp-servers' }, mutualList.map((s) => h('button', {
+                class: 'fp-server', type: 'button', on: { click: () => { m.close(); go(s.id, null); } },
+              }, h('span', { class: 'si-server' }, s.icon ? h('img', { src: fileUrl(s.icon), alt: '' }) : initials(s.name)), h('span', { class: 'ellipsis', text: s.name }))))))]);
+  };
+  paint(null);
+  try {
+    const res = await GET(`/api/users/${userId}`);
+    u = putUser(res.user);
+    if (isMe) u = { ...u, ...S.me };
+    if (body.isConnected) paint(res.mutualServers || []);
+  } catch (e) { if (body.isConnected) paint([]); toastError(e); }
+}
+
 
 /** Botões de amizade/bloqueio do cartão de perfil (refletem o estado atual e se atualizam sozinhos). */
 function friendActions(u) {
@@ -116,6 +178,10 @@ export function openPresenceMenu(anchor) {
     } } }, h('span', { text: S.me.customStatus ? 'Editar status personalizado' : 'Definir status personalizado' }), icon('smile', 16)),
     S.me.customStatus ? h('button', { class: 'menu-item', type: 'button', on: { click: async () => { p.close(); try { const { user } = await PATCH('/api/me', { customStatus: '' }); setMe(user); } catch (e) { toastError(e); } } } }, h('span', { text: 'Limpar status' })) : null,
     h('div', { class: 'menu-sep' }),
+    h('button', { class: 'menu-item', type: 'button', attrs: { 'data-testid': 'set-activity' }, on: { click: () => { p.close(); openActivityDialog(); } } },
+      h('span', { text: getManual() ? 'Editar atividade' : 'Definir atividade' }), icon('gamepad', 16)),
+    getManual() ? h('button', { class: 'menu-item', type: 'button', on: { click: () => { p.close(); setManual(null); toast('Atividade removida.'); } } }, h('span', { text: 'Limpar atividade' })) : null,
+    h('div', { class: 'menu-sep' }),
     h('button', { class: 'menu-item', type: 'button', on: { click: () => { p.close(); openUserSettings('perfil'); } } }, h('span', { text: 'Editar perfil' }), icon('edit', 16)),
   );
   p = popout(anchor, box, { placement: 'top', cls: 'menu-pop' });
@@ -130,7 +196,9 @@ export function setMe(user) {
 // ===================================================================== configurações do usuário
 let settingsClose = null;
 
-export function openUserSettings(tab = 'conta') {
+export function openUserSettings(tab) {
+  const initialTab = tab ?? null; // seção pedida explicitamente (no celular, abre direto nela)
+  tab = tab ?? 'conta';
   settingsClose?.();
   const nav = h('nav', { class: 'settings-nav', attrs: { 'aria-label': 'Configurações' } });
   const content = h('div', { class: 'settings-content' });
@@ -138,33 +206,68 @@ export function openUserSettings(tab = 'conta') {
     h('div', { class: 'settings-side' }, nav),
     h('div', { class: 'settings-main' }, content,
       h('div', { class: 'settings-close' }, iconBtn('x', 'Fechar', () => close(), { size: 22, cls: 'round' }), h('span', { text: 'ESC' }))));
+  // [chave, nome, desenhar, ícone, palavras para a busca]
   const tabs = [
-    ['h', 'Configurações de usuário'],
-    ['conta', 'Minha conta', renderAccount],
-    ['perfil', 'Perfil', renderProfileTab],
-    ['plus', 'Papo Plus', renderPlusTab],
+    ['h', 'Usuário'],
+    ['conta', 'Minha conta', renderAccount, 'lock', 'conta usuário e-mail email senha sessões sair aparelhos excluir'],
+    ['perfil', 'Perfil', renderProfileTab, 'edit', 'avatar foto banner nome exibição sobre mim bio status cor'],
+    ['plus', 'Papo Plus', renderPlusTab, 'star', 'plus benefícios assinatura'],
+    ['h', 'Privacidade'],
+    ['atividade', 'Atividades', renderActivityTab, 'gamepad', 'atividade rich presence jogando ouvindo música jogos detecção compartilhar'],
+    ['privacidade', 'Privacidade e dados', renderPrivacyTab, 'shield', 'privacidade dados lgpd exportar baixar termos'],
     ['h', 'Aplicativo'],
-    ['voz', 'Voz e vídeo', renderVoiceTab],
-    ['notificacoes', 'Notificações', renderNotifTab],
-    ['privacidade', 'Privacidade e dados', renderPrivacyTab],
+    ['aparencia', 'Aparência', renderAppearanceTab, 'palette', 'aparência tema escuro claro meia-noite cores densidade compacta escala zoom tamanho fonte letra animações hora relógio'],
+    ['voz', 'Voz e vídeo', renderVoiceTab, 'mic', 'voz vídeo microfone fone alto-falante saída entrada câmera ruído eco volume teste'],
+    ['notificacoes', 'Notificações', renderNotifTab, 'bell', 'notificações avisos push sons som'],
+    ['atalhos', 'Atalhos de teclado', renderShortcutsTab, 'keyboard', 'atalhos teclado ctrl'],
   ];
   const show = (key) => {
     tab = key;
-    for (const b of nav.querySelectorAll('.settings-tab')) b.classList.toggle('active', b.dataset.tab === key);
+    for (const b of nav.querySelectorAll('.settings-tab')) {
+      b.classList.toggle('active', b.dataset.tab === key);
+      if (b.dataset.tab) b.setAttribute('aria-current', b.dataset.tab === key ? 'page' : 'false');
+    }
     clear(content);
     tabs.find((t) => t[0] === key)?.[2](content, show);
   };
+  // Busca nas configurações: filtra as seções pelo nome e por palavras relacionadas (ex.: "zoom" → Aparência).
+  const norm = (x) => String(x || '').normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+  const search = h('input', { class: 'settings-search', type: 'search', placeholder: 'Buscar', attrs: { 'aria-label': 'Buscar nas configurações', 'data-testid': 'settings-search' } });
+  const empty = h('p', { class: 'settings-search-empty muted small hidden', text: 'Nenhuma seção encontrada.' });
+  const filter = () => {
+    const q = norm(search.value.trim());
+    let group = null;
+    let any = false;
+    let groupHas = false;
+    const flush = () => { if (group) group.classList.toggle('hidden', !groupHas); };
+    for (const el of nav.querySelectorAll('h4, .settings-tab[data-tab]')) {
+      if (el.tagName === 'H4') { flush(); group = el; groupHas = false; continue; }
+      const t = tabs.find((x) => x[0] === el.dataset.tab);
+      const hit = !q || norm(t[1] + ' ' + t[4]).includes(q);
+      el.classList.toggle('hidden', !hit);
+      if (hit) { groupHas = true; any = true; }
+    }
+    flush();
+    empty.classList.toggle('hidden', any);
+  };
+  search.addEventListener('input', filter);
+  search.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && search.value) { e.preventDefault(); e.stopPropagation(); search.value = ''; filter(); }
+    if (e.key === 'Enter') { e.preventDefault(); nav.querySelector('.settings-tab[data-tab]:not(.hidden)')?.click(); }
+  });
+  nav.append(h('div', { class: 'settings-search-wrap' }, icon('search', 15), search), empty);
   for (const t of tabs) {
     if (t[0] === 'h') nav.append(h('h4', { text: t[1] }));
-    else nav.append(h('button', { class: 'settings-tab', type: 'button', dataset: { tab: t[0] }, text: t[1], on: { click: () => show(t[0]) } }));
+    else nav.append(h('button', { class: 'settings-tab', type: 'button', dataset: { tab: t[0] }, on: { click: () => show(t[0]) } }, icon(t[3], 18), h('span', { text: t[1] })));
   }
   nav.append(h('div', { class: 'settings-sep' }),
-    h('button', { class: 'settings-tab danger', type: 'button', text: 'Sair', attrs: { 'data-testid': 'logout' }, on: { click: async () => {
+    h('button', { class: 'settings-tab danger', type: 'button', attrs: { 'data-testid': 'logout' }, on: { click: async () => {
       if (!(await confirmDialog({ title: 'Sair', message: 'Tem certeza de que deseja sair?', confirmLabel: 'Sair', danger: true }))) return;
-      try { await voice.leave(); await POST('/api/auth/logout'); } catch { /* ignora */ }
+      try { await voice.leave(); await notif.disable(); await POST('/api/auth/logout'); } catch { /* ignora */ }
       location.href = '/entrar';
-    } } }),
-    h('p', { class: 'settings-version muted small' }, 'Papo 1.0 · ', h('a', { href: '/termos', target: '_blank', rel: 'noopener', text: 'Termos' }), ' · ', h('a', { href: '/privacidade', target: '_blank', rel: 'noopener', text: 'Privacidade' })));
+    } } }, icon('logout', 18), h('span', { text: 'Sair' })),
+    h('p', { class: 'settings-version muted small' }, 'Papo 2.0 · ', h('a', { href: '/termos', target: '_blank', rel: 'noopener', text: 'Termos' }), ' · ', h('a', { href: '/privacidade', target: '_blank', rel: 'noopener', text: 'Privacidade' })));
+  settingsMobile(overlay, nav, initialTab);
   document.body.append(overlay);
   const onKey = (e) => { if (e.key === 'Escape' && !document.querySelector('.modal-backdrop, .popout')) { e.preventDefault(); close(); } };
   document.addEventListener('keydown', onKey);
@@ -210,7 +313,7 @@ function renderAccount(root, show) {
     h('p', { class: 'muted', text: 'Saia de todos os navegadores e aparelhos onde sua conta está conectada (inclusive este).' }),
     h('button', { class: 'btn secondary', type: 'button', text: 'Sair de todos os aparelhos', on: { click: async () => {
       if (!(await confirmDialog({ title: 'Sair de todos os aparelhos', message: 'Você precisará entrar de novo em todos eles.', confirmLabel: 'Sair de todos', danger: true }))) return;
-      try { await POST('/api/auth/logout-all'); } catch { /* ignora */ }
+      try { await notif.disable(); await POST('/api/auth/logout-all'); } catch { /* ignora */ }
       location.href = '/entrar';
     } } })),
   section('Excluir conta',
@@ -369,7 +472,7 @@ function renderProfileTab(root) {
   };
 
   const colorField = (field, label, value, { locked = false, help = '' } = {}) => {
-    const input = h('input', { type: 'color', class: 'color-input', value: value || '#5b5fd6', disabled: locked, attrs: { 'data-testid': field + '-input' } });
+    const input = h('input', { type: 'color', class: 'color-input', value: value || BRAND, disabled: locked, attrs: { 'data-testid': field + '-input' } });
     input.addEventListener('input', () => { draft[field] = input.value; dirty(); });
     return h('div', { class: ['field', locked && 'locked'] },
       h('span', { class: 'label' }, label, locked ? h('span', { class: 'lock-tag' }, icon('lock', 12), ' Papo Plus') : null),
@@ -401,6 +504,162 @@ function renderProfileTab(root) {
       preview)),
   saveBar);
   refresh();
+}
+
+// --------------------------------------------------------------------- Atividade (Rich Presence)
+const NAME_LABEL = { playing: 'Nome do jogo', listening: 'O que você está ouvindo', watching: 'O que você está assistindo', streaming: 'O que você está transmitindo', developing: 'No que você está trabalhando', custom: 'O que você está fazendo' };
+const NAME_HINT = { playing: 'Ex.: Xadrez, Minecraft', listening: 'Ex.: nome da música ou do podcast', watching: 'Ex.: nome da série ou do filme', streaming: 'Ex.: Partida ao vivo', developing: 'Ex.: Papo', custom: 'Ex.: Estudando para a prova' };
+
+/** Definir (ou editar) uma atividade à mão. Fica salva neste aparelho e aparece enquanto você estiver conectado. */
+export function openActivityDialog() {
+  const cur = getManual();
+  let type = cur?.type || 'playing';
+  const name = h('input', { class: 'input', value: cur?.name || '', maxLength: 80, attrs: { 'data-testid': 'activity-name' } });
+  const details = h('input', { class: 'input', value: cur?.details || '', maxLength: 128, placeholder: 'Opcional', attrs: { 'data-testid': 'activity-details' } });
+  const showTime = h('input', { type: 'checkbox', checked: cur ? !!cur.startedAt : true });
+  const nameLabel = h('span', { class: 'label' });
+  const types = h('div', { class: 'activity-types', attrs: { role: 'radiogroup', 'aria-label': 'Tipo de atividade' } });
+  const paint = () => {
+    nameLabel.textContent = NAME_LABEL[type];
+    name.placeholder = NAME_HINT[type];
+    clear(types);
+    for (const [k, label, ic] of ACTIVITY_TYPES) {
+      types.append(h('button', {
+        class: ['activity-type', k === type && 'active'], type: 'button', attrs: { role: 'radio', 'aria-checked': String(k === type), 'data-testid': 'activity-type-' + k },
+        on: { click: () => { type = k; paint(); } },
+      }, icon(ic, 18), h('span', { text: label })));
+    }
+  };
+  paint();
+  modal({
+    title: cur ? 'Editar atividade' : 'Definir atividade',
+    subtitle: 'Mostre o que você está fazendo. Fica salva neste aparelho e aparece para amigos e membros dos seus servidores enquanto você estiver online.',
+    body: [
+      h('span', { class: 'label', text: 'Tipo' }), types,
+      h('label', { class: 'field' }, nameLabel, name),
+      h('label', { class: 'field' }, h('span', { class: 'label', text: 'Detalhes' }), details),
+      h('label', { class: 'check' }, showTime, h('span', { text: cur?.startedAt ? 'Mostrar há quanto tempo (se mudar o tipo ou o nome, o relógio recomeça)' : 'Mostrar há quanto tempo (o relógio começa agora)' })),
+      getPrefs().share ? null : h('div', { class: 'info-box' }, 'O compartilhamento de atividade está desligado neste aparelho. Ligue em Configurações > Atividades e privacidade para os outros verem.'),
+    ],
+    actions: [
+      cur && { label: 'Remover', kind: 'danger-outline', onClick: () => { setManual(null); toast('Atividade removida.'); } },
+      { label: 'Cancelar', kind: 'link' },
+      { label: 'Salvar', kind: 'primary', submit: true, onClick: () => {
+        const n = name.value.trim();
+        if (!n) throw new Error('Preencha o nome da atividade.');
+        const keepTime = cur && cur.type === type && cur.name === n && cur.startedAt;
+        setManual({ type, name: n, details: details.value.trim() || null, startedAt: showTime.checked ? (keepTime || Date.now()) : null, source: 'manual' });
+        toast('Atividade definida.', 'success');
+      } },
+    ].filter(Boolean),
+  });
+}
+
+/** Linha de configuração com chave liga/desliga. */
+function toggleRow(label, help, checked, onChange, { disabled = false, testid = null } = {}) {
+  const input = h('input', { type: 'checkbox', checked, disabled, attrs: { 'data-testid': testid, 'aria-label': label } });
+  input.addEventListener('change', () => onChange(input.checked));
+  return h('label', { class: ['toggle-row', disabled && 'disabled'] },
+    h('div', { class: 'tr-text' }, h('span', { class: 'tr-label', text: label }), help ? h('span', { class: 'help', text: help }) : null),
+    h('span', { class: 'switch' }, input, h('span')));
+}
+
+function renderActivityTab(root) {
+  // Caixa própria: as atualizações em tempo real redesenham só esta aba (e param quando você troca de aba).
+  const box = h('div');
+  root.append(box);
+  const draw = () => {
+    clear(box);
+    const p = getPrefs();
+    const det = detectedState();
+    const manual = getManual();
+    const invisible = S.me.presenceSetting === 'invisible';
+    const shown = S.me.activity;
+
+    // ---------------- o que aparece agora
+    box.append(section('Atividades e privacidade',
+      h('p', { class: 'muted', text: 'Mostre o que você está fazendo — jogando, ouvindo música, assistindo… Quem vê: seus amigos e os membros dos servidores em que você está, enquanto você estiver online.' }),
+      h('div', { class: 'activity-now-box' },
+        h('div', { class: 'label', text: 'O que os outros veem agora' }),
+        shown ? activityCard(shown) : h('p', { class: 'muted small', attrs: { 'data-testid': 'activity-none' }, text: p.share ? 'Nenhuma atividade no momento.' : 'Nada: o compartilhamento está desligado neste aparelho.' }),
+        invisible ? h('div', { class: 'info-box' }, icon('eyeOff', 16), ' Você está invisível: ninguém vê sua atividade até você voltar a ficar online.') : null,
+        h('div', { class: 'row gap', style: { 'margin-top': '12px', 'flex-wrap': 'wrap' } },
+          h('button', { class: 'btn primary small', type: 'button', text: manual ? 'Editar minha atividade' : 'Definir atividade', attrs: { 'data-testid': 'settings-set-activity' }, on: { click: () => openActivityDialog() } }),
+          manual ? h('button', { class: 'btn secondary small', type: 'button', text: 'Remover a que eu defini', on: { click: () => setManual(null) } }) : null))),
+
+    // ---------------- privacidade
+    section('Privacidade',
+      toggleRow('Mostrar minha atividade', 'Desligado, este aparelho não envia nada (nem a atividade definida por você, nem a detectada).', p.share, (v) => setPrefs({ share: v }), { testid: 'activity-share' }),
+      h('button', { class: 'btn danger-outline small', type: 'button', text: 'Parar de compartilhar em todos os aparelhos agora', on: { click: async () => {
+        try { await stopEverywhere(); toast('Pronto: nenhuma atividade sua aparece agora. O compartilhamento foi desligado neste aparelho.'); } catch (e) { toastError(e); }
+      } } })),
+
+    // ---------------- detecção automática
+    native ? section('Detecção automática',
+      toggleRow('Detectar jogos e músicas automaticamente', 'Desligado por padrão. Ligado, o Papo confere quais programas estão abertos e o que está tocando nos controles de mídia do Windows — tudo neste computador. Só o nome do jogo ou da música é compartilhado.', p.auto, (v) => setPrefs({ auto: v }), { testid: 'activity-auto' }),
+      h('div', { class: ['toggle-group', !p.auto && 'disabled'] },
+        toggleRow('Jogos', 'Reconhece jogos conhecidos e os que você adicionar abaixo.', p.games, (v) => setPrefs({ games: v }), { disabled: !p.auto }),
+        toggleRow('Música', 'Spotify, Apple Music, Media Player, Deezer, TIDAL e outros apps de música.', p.music, (v) => setPrefs({ music: v }), { disabled: !p.auto }),
+        toggleRow('Mostrar o nome da música e do artista', 'Desligado, aparece só "Ouvindo música no Spotify".', p.musicDetails, (v) => setPrefs({ musicDetails: v }), { disabled: !p.auto || !p.music }),
+        toggleRow('Incluir navegadores e outros aplicativos', 'Ex.: vídeos e músicas tocando no Chrome ou no Edge. Atenção: o título do que está tocando passa a aparecer.', p.musicOthers, (v) => setPrefs({ musicOthers: v }), { disabled: !p.auto || !p.music })),
+      p.auto ? h('div', { class: 'activity-now-box' },
+        h('div', { class: 'label', text: 'Detectado agora neste computador' }),
+        det.error ? h('p', { class: 'form-error', text: det.error }) : null,
+        detectedActivity(p) ? activityCard(detectedActivity(p), { compact: true }) : h('p', { class: 'muted small', text: 'Nada detectado no momento.' }),
+        manual && detectedActivity(p) ? h('p', { class: 'help', text: 'A atividade definida por você tem prioridade: remova-a para mostrar a detectada.' }) : null) : null,
+      h('h4', { text: 'Jogos adicionados por você' }),
+      p.customGames.length
+        ? h('div', { class: 'custom-games' }, p.customGames.map((g) => h('div', { class: 'custom-game' }, icon('gamepad', 18),
+          h('div', { class: 'grow' }, h('strong', { class: 'ellipsis', text: g.name }), h('span', { class: 'muted small', text: g.exe })),
+          iconBtn('trash', 'Remover ' + g.name, () => setPrefs({ customGames: p.customGames.filter((x) => x.exe !== g.exe) }), { danger: true, size: 16 }))))
+        : h('p', { class: 'muted small', text: 'Nenhum. Se um jogo não for reconhecido, adicione-o aqui.' }),
+      h('button', { class: 'btn secondary small', type: 'button', text: 'Adicionar jogo', on: { click: () => openAddGame() } }))
+      : section('Detecção automática',
+        h('div', { class: 'info-box' }, h('strong', { text: 'Disponível no app do Papo para Windows. ' }),
+          'Por segurança, o navegador não deixa sites verem quais programas estão abertos nem o que está tocando. Aqui você pode definir sua atividade manualmente.')),
+
+    // ---------------- como funciona
+    section('Como funciona',
+      h('ul', { class: 'plain-list' },
+        h('li', { text: 'Sua atividade não é guardada no banco de dados: ela some quando você fecha o app ou a aba que a enviou.' }),
+        h('li', { text: 'A lista de programas abertos nunca sai do seu computador; só o nome do jogo reconhecido ou da música é enviado.' }),
+        h('li', { text: 'No modo Invisível, ninguém vê sua atividade. Pessoas bloqueadas e quem não divide servidor ou amizade com você também não.' }),
+        h('li', { text: 'Estas escolhas valem para este aparelho (cada computador ou navegador tem as suas).' }))));
+  };
+  draw();
+  const offs = [on('activity-local', () => { if (box.isConnected) draw(); else offs.forEach((f) => f()); }),
+    on('me', () => { if (box.isConnected) draw(); else offs.forEach((f) => f()); })];
+}
+
+/** Adicionar um jogo que não está na lista (escolhendo entre os programas abertos ou digitando o .exe). */
+async function openAddGame() {
+  const exe = h('input', { class: 'input', placeholder: 'jogo.exe', maxLength: 120, attrs: { list: 'papo-procs', spellcheck: 'false', 'data-testid': 'game-exe' } });
+  const name = h('input', { class: 'input', placeholder: 'Nome que vai aparecer', maxLength: 80, attrs: { 'data-testid': 'game-name' } });
+  const list = h('datalist', { id: 'papo-procs' });
+  const status = h('p', { class: 'help', text: 'Carregando programas abertos…' });
+  exe.addEventListener('change', () => {
+    if (!name.value.trim() && exe.value) name.value = exe.value.replace(/\.exe$/i, '').replace(/[-_.]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()).slice(0, 80);
+  });
+  modal({
+    title: 'Adicionar jogo',
+    subtitle: 'Escolha o programa do jogo (ele precisa estar aberto para aparecer na lista) ou digite o nome do arquivo .exe.',
+    body: [h('label', { class: 'field' }, h('span', { class: 'label', text: 'Programa (.exe)' }), exe, list, status), h('label', { class: 'field' }, h('span', { class: 'label', text: 'Nome do jogo' }), name)],
+    actions: [{ label: 'Cancelar', kind: 'link' }, { label: 'Adicionar', kind: 'primary', submit: true, onClick: () => {
+      const e = exe.value.trim().toLowerCase();
+      const n = name.value.trim();
+      if (!/^[^\\/:*?"<>|]+\.exe$/.test(e)) throw new Error('Informe o nome de um arquivo .exe (ex.: meujogo.exe).');
+      if (!n) throw new Error('Informe o nome do jogo.');
+      const games = getPrefs().customGames.filter((g) => g.exe !== e);
+      if (games.length >= 50) throw new Error('Limite de 50 jogos adicionados.');
+      setPrefs({ customGames: [...games, { exe: e, name: n }] });
+      toast(`${n} adicionado.`, 'success');
+    } }],
+  });
+  try {
+    const names = await native.processes();
+    for (const n of names) list.append(h('option', { value: n }));
+    status.textContent = names.length ? `${names.length} programas abertos — comece a digitar para filtrar.` : 'Nenhum programa encontrado.';
+  } catch { status.textContent = 'Não foi possível listar os programas abertos; digite o nome do arquivo.'; }
 }
 
 // --------------------------------------------------------------------- Papo Plus
@@ -439,11 +698,16 @@ function renderVoiceTab(root) {
   const fill = async () => {
     const devs = await voice.listDevices();
     for (const [sel, kind, key] of [[inSel, 'audioinput', 'inputId'], [outSel, 'audiooutput', 'outputId'], [camSel, 'videoinput', 'cameraId']]) {
+      const { items, defaultName } = voice.devicesOfKind(devs, kind);
       clear(sel);
-      sel.append(h('option', { value: '', text: 'Padrão do sistema' }));
-      devs.filter((d) => d.kind === kind).forEach((d, i) => sel.append(h('option', { value: d.deviceId, text: d.label || `${kind === 'audioinput' ? 'Microfone' : kind === 'audiooutput' ? 'Alto-falante' : 'Câmera'} ${i + 1}`, selected: prefs[key] === d.deviceId })));
+      sel.append(h('option', { value: '', text: 'Padrão do sistema' + (defaultName ? ` (${defaultName})` : '') }));
+      for (const d of items) sel.append(h('option', { value: d.id, text: d.name }));
+      sel.value = items.some((d) => d.id === prefs[key]) ? prefs[key] : '';
     }
   };
+  // Plugou/desplugou um fone ou microfone: a lista se atualiza sozinha enquanto a tela está aberta.
+  const onDeviceChange = () => { if (inSel.isConnected) fill(); else navigator.mediaDevices?.removeEventListener('devicechange', onDeviceChange); };
+  navigator.mediaDevices?.addEventListener('devicechange', onDeviceChange);
   inSel.addEventListener('change', () => voice.setPref('inputId', inSel.value));
   outSel.addEventListener('change', () => voice.setPref('outputId', outSel.value));
   camSel.addEventListener('change', () => voice.setPref('cameraId', camSel.value));
@@ -484,20 +748,160 @@ function renderVoiceTab(root) {
 
 // --------------------------------------------------------------------- Notificações
 function renderNotifTab(root) {
-  const supported = 'Notification' in window;
-  const state = supported ? Notification.permission : 'unsupported';
+  const redraw = () => { clear(root); renderNotifTab(root); };
+  const perm = notif.permission();
+  const mode = notif.getMode();
   const sounds = h('input', { type: 'checkbox', checked: localStorage.getItem('papo.sounds') !== '0' });
   sounds.addEventListener('change', () => localStorage.setItem('papo.sounds', sounds.checked ? '1' : '0'));
+
+  const status = !notif.supported
+    ? h('p', { class: 'muted', text: 'Este navegador não suporta notificações.' })
+    : perm === 'granted'
+      ? h('p', { class: 'muted', text: notif.isDesktopApp
+        ? 'Ativadas. O Papo avisa na área de trabalho do Windows sempre que chegar mensagem (ele continua na bandeja ao fechar a janela).'
+        : notif.hasPush()
+          ? 'Ativadas neste aparelho, inclusive com o Papo fechado.'
+          : 'Ativadas enquanto o Papo estiver aberto.' })
+      : perm === 'denied'
+        ? h('p', { class: 'muted', text: 'Bloqueadas. Libere as notificações do Papo nas configurações do navegador ou do aparelho e volte aqui.' })
+        : h('button', { class: 'btn primary small', type: 'button', text: 'Ativar notificações', on: { click: async () => { try { await notif.enable(); } catch (e) { toastError(e); } redraw(); } } });
+
+  const radio = (value, label, help) => {
+    const r = h('input', { type: 'radio', name: 'notifymode', value, checked: mode === value });
+    r.addEventListener('change', async () => { await notif.setMode(value); redraw(); });
+    return h('label', { class: 'check' }, r, h('span', {}, h('strong', { text: label }), h('span', { class: 'muted', text: ' — ' + help })));
+  };
+
   root.append(section('Notificações',
+    h('div', { class: 'field' }, h('span', { class: 'label', text: 'Notificações no aparelho' }), status),
     h('div', { class: 'field' },
-      h('span', { class: 'label', text: 'Notificações na área de trabalho' }),
-      supported
-        ? state === 'granted'
-          ? h('p', { class: 'muted', text: 'Ativadas. Você será avisado quando alguém te mencionar ou mandar mensagem direta.' })
-          : h('button', { class: 'btn primary small', type: 'button', text: state === 'denied' ? 'Bloqueadas no navegador' : 'Ativar notificações', disabled: state === 'denied', on: { click: async () => { await Notification.requestPermission(); const r = root; clear(r); renderNotifTab(r); } } })
-        : h('p', { class: 'muted', text: 'Seu navegador não suporta notificações.' })),
-    h('label', { class: 'check' }, sounds, h('span', { text: 'Tocar sons (menções, mensagens diretas, entrar/sair da voz)' })),
-    h('p', { class: 'muted small', text: 'Você é avisado quando alguém te menciona (@seu_nome), responde a você ou manda mensagem direta. No status "Não perturbe" nenhuma notificação ou som é exibido.' })));
+      h('span', { class: 'label', text: 'Quais mensagens avisar' }),
+      radio('all', 'Todas as mensagens', 'mensagens diretas e de todos os canais dos seus servidores.'),
+      radio('mentions', 'Só diretas e menções', 'mensagens diretas, @você e respostas a você.'),
+      radio('off', 'Nenhuma', 'sem notificações do sistema.')),
+    notif.pushSupported && perm === 'granted' && mode !== 'off'
+      ? h('button', { class: 'btn secondary small', type: 'button', text: 'Enviar notificação de teste', on: { click: async () => {
+        try { await notif.syncPush(); await POST('/api/push/test'); toast('Teste enviado. Deve aparecer em instantes.'); } catch (e) { toastError(e); }
+      } } })
+      : null,
+    notif.isIos && !notif.isStandalone
+      ? h('div', { class: 'info-box' }, h('strong', { text: 'iPhone/iPad: ' }), 'para receber com o Papo fechado, toque em Compartilhar e escolha "Adicionar à Tela de Início". Abra o Papo por esse ícone e ative as notificações aqui.')
+      : null,
+    h('label', { class: 'check' }, sounds, h('span', { text: 'Tocar sons (mensagens, entrar/sair da voz)' })),
+    h('p', { class: 'muted small', text: 'Com o Papo aberto e em primeiro plano você vê as mensagens na tela, então o sistema só avisa quando você está em outra janela ou aplicativo. No status "Não perturbe" nenhuma notificação ou som é exibido. O texto das notificações passa pelo serviço de push do seu navegador/aparelho (Google, Apple ou Mozilla), com criptografia.' })));
+}
+
+// --------------------------------------------------------------------- Aparência
+/** Grupo de opções em cartões (escolha única), acessível como radiogroup e navegável pelas setas. */
+function choiceCards(name, options, value, onPick, { cls = '' } = {}) {
+  const group = h('div', { class: ['choice-cards', cls], attrs: { role: 'radiogroup', 'aria-label': name } });
+  const paint = (v) => {
+    for (const b of group.children) {
+      const on = b.dataset.value === v;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-checked', String(on));
+      b.tabIndex = on ? 0 : -1;
+    }
+  };
+  for (const [v, label, desc, extra] of options) {
+    group.append(h('button', {
+      class: 'choice-card', type: 'button', dataset: { value: v }, attrs: { role: 'radio', 'data-testid': `${name}-${v}` },
+      on: { click: () => { paint(v); onPick(v); } },
+    }, extra || null, h('span', { class: 'cc-label', text: label }), desc ? h('span', { class: 'cc-desc', text: desc }) : null, h('span', { class: 'cc-check' }, icon('check', 14))));
+  }
+  group.addEventListener('keydown', (e) => {
+    const keys = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
+    if (!(e.key in keys)) return;
+    e.preventDefault();
+    const items = [...group.children];
+    const i = items.indexOf(document.activeElement);
+    const next = items[(i + keys[e.key] + items.length) % items.length];
+    next.click();
+    next.focus();
+  });
+  paint(value);
+  return group;
+}
+
+/** Controle deslizante com valor ao lado. `live` aplica enquanto arrasta; senão, ao soltar. */
+function rangeRow({ label, min, max, step, value, format, onChange, live = true, testid }) {
+  const out = h('span', { class: 'range-value', text: format(value) });
+  const input = h('input', { type: 'range', class: 'range', min, max, step, value, attrs: { 'aria-label': label, 'data-testid': testid } });
+  const fill = () => input.style.setProperty('--fill', ((input.value - min) / (max - min)) * 100 + '%');
+  input.addEventListener('input', () => { out.textContent = format(Number(input.value)); fill(); if (live) onChange(Number(input.value)); });
+  input.addEventListener('change', () => { if (!live) onChange(Number(input.value)); });
+  fill();
+  return h('div', { class: 'range-row' }, h('div', { class: 'range-head' }, h('span', { class: 'label', text: label }), out), input,
+    h('div', { class: 'range-ticks' }, h('span', { text: format(min) }), h('span', { text: format(max) })));
+}
+
+function renderAppearanceTab(root) {
+  const box = h('div');
+  root.append(box);
+  let localChange = false; // mudança feita aqui mesmo: só a prévia precisa ser redesenhada
+  const change = (patch) => { localChange = true; appearance.set(patch); };
+  const preview = h('div', { class: 'appearance-preview', attrs: { 'aria-label': 'Prévia', role: 'img' } });
+  const paintPreview = () => {
+    clear(preview);
+    const now = Date.now();
+    const msg = (u, name, text, grouped = false, t = now) => h('div', { class: ['msg', grouped && 'grouped'] },
+      h('div', { class: 'msg-gutter' }, grouped ? h('span', { class: 'msg-time-hover', text: fmtTime(t) }) : avatarEl(u, 40, { cls: 'msg-avatar' })),
+      h('div', { class: 'msg-body' },
+        grouped ? null : h('div', { class: 'msg-head' }, h('span', { class: 'msg-name', text: name }), h('span', { class: 'msg-time', text: 'Hoje às ' + fmtTime(t) })),
+        h('div', { class: 'msg-content', text })));
+    preview.append(
+      msg(S.me, S.me.displayName, 'É assim que as mensagens vão ficar.', false, now - 120_000),
+      msg(S.me, S.me.displayName, 'Escolha o tema, a densidade e o tamanho da fonte que forem mais confortáveis.', true, now - 60_000),
+      msg({ id: 3 }, 'Papo', 'As mudanças aparecem na hora e ficam salvas.', false, now));
+  };
+  const draw = () => {
+    clear(box);
+    const v = appearance.current();
+    const only = appearance.deviceOnly();
+    paintPreview();
+    box.append(
+      section('Aparência',
+        h('p', { class: 'muted', text: 'Escolha como o Papo fica na sua tela. As mudanças aparecem na hora.' }),
+        preview,
+        h('div', { class: ['sync-note', only && 'device'] }, icon(only ? 'lock' : 'check', 16),
+          h('span', { text: only ? 'Estes ajustes valem só neste aparelho.' : 'Salvo na sua conta: vale em todos os seus aparelhos.' }))),
+      section('Tema',
+        choiceCards('tema', appearance.THEMES.map(([k, label, desc]) => [k, label, desc, h('span', { class: ['theme-mock', k], attrs: { 'aria-hidden': 'true' } }, h('i'), h('i'), h('i'))]), v.theme, (t) => change({ theme: t }), { cls: 'themes' })),
+      section('Densidade',
+        choiceCards('densidade', [
+          ['comfortable', 'Confortável', 'Mais espaço entre mensagens e itens. O padrão.'],
+          ['compact', 'Compacta', 'Mais conteúdo na tela: menos espaço e avatares menores.'],
+        ], v.density, (d) => change({ density: d }))),
+      section('Tamanho',
+        rangeRow({ label: 'Escala da interface', min: 80, max: 130, step: 5, value: v.scale, format: (x) => x + '%', live: false, onChange: (x) => change({ scale: x }), testid: 'scale' }),
+        h('p', { class: 'help', text: 'Aumenta ou diminui tudo: textos, botões e espaços. Vale ao soltar o controle.' }),
+        rangeRow({ label: 'Tamanho da fonte das mensagens', min: 12, max: 20, step: 1, value: v.fontSize, format: (x) => x + ' px', onChange: (x) => change({ fontSize: x }), testid: 'font-size' }),
+        h('p', { class: 'help', text: 'Só o texto das conversas e do campo de mensagem.' })),
+      section('Formato da hora',
+        choiceCards('hora', [['24h', '24 horas', 'Ex.: 15:07'], ['12h', '12 horas', 'Ex.: 3:07 PM']], v.timeFormat, (t) => change({ timeFormat: t }))),
+      section('Animações',
+        choiceCards('animacoes', [
+          ['system', 'Seguir o sistema', 'Reduz se o computador ou o celular pedir menos movimento.'],
+          ['reduce', 'Reduzir', 'Sem animações nem transições.'],
+          ['full', 'Completas', 'Sempre com animações.'],
+        ], v.motion, (m) => change({ motion: m }))),
+      section('Onde salvar',
+        toggleRow('Usar ajustes só neste aparelho', 'Ligado, este aparelho guarda os próprios ajustes (ex.: celular compacto e computador confortável) e não muda os da sua conta.', only, (on) => { appearance.setDeviceOnly(on); draw(); }, { testid: 'appearance-device-only' }),
+        h('button', { class: 'btn secondary small', type: 'button', text: 'Restaurar padrões', attrs: { 'data-testid': 'appearance-reset' }, on: { click: () => { appearance.reset(); draw(); toast('Aparência restaurada.'); } } })));
+  };
+  draw();
+  const off = on('appearance', () => {
+    if (!box.isConnected) { off(); return; }
+    if (localChange) { localChange = false; paintPreview(); return; }
+    draw(); // mudou em outro aparelho
+  });
+}
+
+// --------------------------------------------------------------------- Atalhos de teclado
+function renderShortcutsTab(root) {
+  import('./chat.js').then(({ shortcutsList }) => {
+    root.append(section('Atalhos de teclado', h('p', { class: 'muted', text: 'Em qualquer lugar do Papo, Ctrl+/ mostra esta lista.' }), shortcutsList()));
+  });
 }
 
 // --------------------------------------------------------------------- Privacidade e dados

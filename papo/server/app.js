@@ -17,6 +17,8 @@ import registerAuth from './routes/auth.js';
 import registerServers from './routes/servers.js';
 import registerMessages from './routes/messages.js';
 import registerVoice from './routes/voice.js';
+import registerPush from './routes/push.js';
+import registerActivity from './routes/activity.js';
 
 const router = new Router();
 // Verificação de saúde (balanceador, monitoramento, Docker). Não exige login e não revela dados.
@@ -28,7 +30,9 @@ registerAuth(router);
 registerServers(router);
 registerMessages(router);
 registerVoice(router);
+registerPush(router);
 registerSocial(router);
+registerActivity(router);
 
 const STATIC_TYPES = {
   '.html': 'text/html; charset=utf-8',

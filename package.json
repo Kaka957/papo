@@ -11,7 +11,10 @@
     "test": "node --test \"desktop/test/*.test.js\"",
     "dist": "node scripts/build-desktop.js",
     "dist:dir": "node scripts/build-desktop.js --dir",
-    "test:e2e": "node desktop/test/desktop.e2e.mjs"
+    "test:e2e": "node desktop/test/desktop.e2e.mjs",
+    "chave-dono": "node scripts/chave-dono.js",
+    "test:e2e:atividade": "node desktop/test/activity.e2e.mjs",
+    "test:e2e:tela": "node desktop/test/screen.e2e.mjs"
   },
   "dependencies": {
     "electron-updater": "^6.6.2"

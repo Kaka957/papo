@@ -1,16 +1,23 @@
 // Início do aplicativo: verifica a sessão, carrega o estado e liga as telas.
+import './images.js'; // refaz o carregamento de fotos que falham (precisa ser o primeiro)
+import * as appearance from './appearance.js'; // tema/escala já na abertura (antes do login), sem "piscar"
 import { h, clear } from './dom.js';
 import { S, on, putUser } from './state.js';
 import { GET, setCsrf, setUnauthorizedHandler } from './api.js';
 import { renderAuth, logo } from './auth.js';
 import { buildLayout, renderAll, renderRail, renderSidebar, renderHeader, renderMembers, renderUserPanel, updateTitle, R } from './layout.js';
 import { go, routeFromUrl } from './nav.js';
+import * as chat from './chat.js';
 import { openChat, rerenderVisible } from './chat.js';
 import { openInviteLanding, parseInviteCode } from './serverSettings.js';
 import * as realtime from './realtime.js';
 import * as voice from './voice.js';
 import { toast } from './ui.js';
 import { loadFriends } from './friends.js';
+import * as notif from './notifications.js';
+import { initShell, closeDrawers, setSideOpen } from './shell.js';
+import { bindSwitcherShortcut } from './switcher.js';
+import { initActivity } from './activity.js';
 
 const root = document.getElementById('app');
 let started = false;
@@ -54,6 +61,7 @@ function showAuth() {
 function loadState(data) {
   S.me = data.user;
   putUser(S.me);
+  appearance.apply(); // preferências da conta (ou deste aparelho)
   S.limits = data.limits;
   loadFriends().catch(() => {}); // amigos e bloqueios (a tela inicial e os cartões de perfil usam)
   S.plusEmojis = data.plusEmojis;
@@ -104,8 +112,15 @@ async function startApp() {
   loadState(data);
   buildLayout(root);
   voice.setStage(R.callStage);
+  initShell(R, { onCloseSide: () => { chat.closeSide(); renderMembers(); } });
+  bindSwitcherShortcut();
+  // Ctrl+/ (ou Cmd+/): lista de atalhos de teclado.
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === '/' || e.code === 'Slash')) { e.preventDefault(); chat.openShortcuts(); }
+  });
 
   on('navigate', ({ messageId }) => {
+    if (S.current.serverId == null) closeDrawers();
     renderAll();
     if (S.current.serverId != null && !S.members.has(S.current.serverId)) loadMembers(S.current.serverId);
     openChat(S.current.channelId, { messageId });
@@ -117,13 +132,22 @@ async function startApp() {
   on('people', () => { renderMembers(); renderSidebar(); renderHeader(); });
   on('me', () => { renderUserPanel(); renderMembers(); renderRail(); });
   on('voice', () => { renderSidebar(); renderRail(); renderUserPanel(); });
+  on('friends', () => { if (S.current.serverId == null) renderSidebar(); }); // contador de pedidos em "Amigos"
+  on('layout', () => { renderHeader(); renderMembers(); });
+  on('appearance', ({ timeChanged } = {}) => { if (timeChanged) chat.rerenderVisible(); });
+  on('side-closed', () => setSideOpen(false));
+  on('side-opened', () => { setSideOpen(true); closeDrawers(); });
 
   realtime.markReady();
+  initActivity(); // atividade atual (Rich Presence): manual e, no app do Windows, detecção automática se ligada
   const invite = sessionStorage.getItem('papo.invite');
   sessionStorage.removeItem('papo.invite');
   const r = routeFromUrl();
   go(r.serverId, r.channelId, { replace: true });
   if (invite) openInviteLanding(parseInviteCode(invite));
+
+  // Notificações do sistema (Windows, Mac, celular): pede permissão e liga o push.
+  notif.init({ openChannel: (cid, mid) => chat.jumpTo(cid, mid) }).catch(() => {});
 
   // Ausente automático após 10 minutos sem atividade (só se estiver "online").
   let idleTimer = null;

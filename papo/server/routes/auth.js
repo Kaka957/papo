@@ -1,4 +1,5 @@
 // Rotas de conta: cadastro, login, sessão, perfil, e-mail, recuperação de senha, uploads, exportação e exclusão.
+import { mergeSettings, readSettings } from '../settings.js';
 import fs from 'node:fs';
 import { config } from '../config.js';
 import { get, all, run, insert, tx, marks, isUnique } from '../db.js';
@@ -249,6 +250,7 @@ export default function register(r) {
     if ('bio' in b) set('bio', v.text(b.bio, 'Sobre mim', { max: 190 }));
     if ('customStatus' in b) set('custom_status', v.line(b.customStatus, 'Status personalizado', { max: 128 }));
     if ('accentColor' in b) set('accent_color', v.color(b.accentColor, 'Cor de destaque'));
+    if ('settings' in b) set('settings', mergeSettings(u.settings, b.settings)); // aparência e privacidade (todos os aparelhos)
     if ('nameColor' in b) {
       const c = v.color(b.nameColor, 'Cor do nome');
       if (c && !plus) fail(403, 'Cor de nome é um benefício do Papo Plus.');
@@ -278,9 +280,12 @@ export default function register(r) {
     if (!sets.length) return { user: selfUser(u) };
     await run(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`, ...vals, u.id);
     for (const f of old) await releaseUpload(f);
-    await broadcastUser(u.id);
+    const updated = await get('SELECT * FROM users WHERE id = ?', u.id);
+    // Só preferências (tema, escala…): nada muda para os outros; avisa apenas os aparelhos da própria pessoa.
+    if (sets.every((s) => s.startsWith('settings '))) emitToUsers([u.id], 'me_update', selfUser(updated));
+    else await broadcastUser(u.id);
     if (presenceChanged) await broadcastPresence(u.id);
-    return { user: selfUser(await get('SELECT * FROM users WHERE id = ?', u.id)) };
+    return { user: selfUser(updated) };
   });
 
   r.post('/api/me/password', async (ctx) => {
@@ -397,6 +402,7 @@ export default function register(r) {
         termosAceitos: { versao: u.terms_version, em: new Date(u.terms_accepted_at).toISOString() },
         declarouMaioridadeEm: new Date(u.adult_confirmed_at).toISOString(),
         papoPlusAte: u.plus_until ? new Date(u.plus_until).toISOString() : null,
+        configuracoes: readSettings(u.settings),
       },
       servidores: await all(
         'SELECT s.id, s.name AS nome, m.role AS cargo, m.nickname AS apelido, m.joined_at AS "entrouEm" FROM members m JOIN servers s ON s.id = m.server_id WHERE m.user_id = ?',

@@ -1,25 +1,31 @@
+/* Telas locais do app Desktop (primeiro uso e sem conexão) — mesmas cores do aplicativo PAPO. */
 :root { color-scheme: dark; }
 * { box-sizing: border-box; }
 body {
   margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px;
-  background: radial-gradient(1200px 600px at 20% -10%, rgba(107, 98, 245, .28), transparent 60%), #12131b;
-  color: #e3e4f0; font: 15px/1.5 "Segoe UI", system-ui, sans-serif;
+  background:
+    radial-gradient(900px 520px at 12% -10%, rgba(107, 98, 246, .22), transparent 62%),
+    radial-gradient(800px 520px at 100% 110%, rgba(107, 98, 246, .16), transparent 60%),
+    #0d0e14;
+  color: #dfe0ea; font: 15px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
-.card { width: min(460px, 100%); background: #20212e; border: 1px solid rgba(255, 255, 255, .08); border-radius: 16px; padding: 32px; text-align: center; box-shadow: 0 20px 60px rgba(0, 0, 0, .45); }
-h1 { margin: 14px 0 6px; font-size: 22px; color: #fff; }
-.muted { color: #a2a5c0; }
+.card { width: min(460px, 100%); background: #1c1d29; border-radius: 16px; padding: 32px; text-align: center; box-shadow: 0 16px 48px rgba(0, 0, 0, .5), 0 0 0 1px rgba(255, 255, 255, .05); }
+h1 { margin: 14px 0 6px; font-size: 22px; color: #f7f7fc; }
+.muted { color: #a4a6bc; }
 .small { font-size: 13px; }
-label { display: block; text-align: left; font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: #a2a5c0; margin: 18px 0 6px; }
-input { width: 100%; padding: 11px 12px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, .12); background: #161720; color: #fff; font: inherit; }
-input:focus-visible { outline: 2px solid #4f8cff; outline-offset: 1px; }
-button { font: inherit; font-weight: 600; cursor: pointer; border: 0; border-radius: 8px; padding: 10px 18px; background: #6b62f5; color: #fff; }
-button:hover { background: #5a51e3; }
+label { display: block; text-align: left; font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: #a4a6bc; margin: 18px 0 6px; }
+input { width: 100%; padding: 11px 12px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, .1); background: #0d0e14; color: #f7f7fc; font: inherit; }
+input:focus { outline: none; border-color: #6b62f6; box-shadow: 0 0 0 3px rgba(107, 98, 246, .16); }
+button { font: inherit; font-weight: 600; cursor: pointer; border: 0; border-radius: 8px; padding: 10px 18px; background: #6b62f6; color: #fff; transition: background-color .12s; }
+button:hover { background: #5b52e6; }
+button:focus-visible { outline: 2px solid #6b62f6; outline-offset: 2px; }
 button:disabled { opacity: .6; cursor: default; }
-button.secondary { background: #2a2b3b; }
-button.secondary:hover { background: #323347; }
-button.link { background: none; color: #79aaff; padding: 8px; font-weight: 400; }
+button.secondary { background: #292a39; }
+button.secondary:hover { background: #333547; }
+button.link { background: none; color: #8db6ff; padding: 8px; font-weight: 400; }
 form button[type=submit] { width: 100%; margin-top: 10px; }
-.msg { min-height: 1.4em; margin: 8px 0 0; color: #ff8a97; font-size: 13.5px; text-align: left; }
-.msg.ok { color: #2dbd6e; }
+.msg { min-height: 1.4em; margin: 8px 0 0; color: #ff7d89; font-size: 13.5px; text-align: left; }
+.msg.ok { color: #2bb673; }
 .row { display: flex; gap: 10px; justify-content: center; margin: 16px 0 4px; flex-wrap: wrap; }
 [hidden] { display: none !important; }

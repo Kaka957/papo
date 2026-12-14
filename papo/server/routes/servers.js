@@ -5,7 +5,7 @@ import { fail, limit, limiters } from '../http.js';
 import { verifyPassword } from '../auth.js';
 import * as v from '../validate.js';
 import {
-  P, ALL_PERMS, DEFAULT_MOD_PERMS, DEFAULT_MEMBER_PERMS, ROLE_RANK, requireMember, requirePerm,
+  P, ALL_PERMS, DEFAULT_MOD_PERMS, DEFAULT_MEMBER_PERMS, ROLE_RANK, CHANNEL_PERM, ALL_CHANNEL_PERMS, channelPermissions, requireMember, requirePerm,
   serializeServer, serializeMember, publicUser, serializeMessage, serverMemberIds,
 } from '../model.js';
 import { emitToUsers } from '../realtime.js';
@@ -62,6 +62,51 @@ async function memberPayload(serverId, userId) {
   const m = await get('SELECT * FROM members WHERE server_id = ? AND user_id = ?', serverId, userId);
   const u = await get('SELECT * FROM users WHERE id = ?', userId);
   return m && u ? { serverId, ...serializeMember(m, u, 0) } : null;
+}
+
+
+function channelSettings(body, type, current = null) {
+  const out = {};
+  const int = (key, fallback, min, max) => {
+    const value = body[key] == null ? fallback : Number(body[key]);
+    if (!Number.isInteger(value) || value < min || value > max) fail(400, `Configuração ${key} inválida.`);
+    return value;
+  };
+  if (type === 'voice') {
+    out.userLimit = int('userLimit', current?.user_limit ?? 0, 0, 99);
+    out.audioBitrate = int('audioBitrate', current?.audio_bitrate ?? 64000, 32000, 256000);
+    out.audioCodec = body.audioCodec ?? current?.audio_codec ?? 'auto';
+    if (!['auto','opus'].includes(out.audioCodec)) fail(400, 'Codec de áudio inválido.');
+    out.noiseCancellation = body.noiseCancellation == null ? (current?.noise_cancellation ?? 1) : (body.noiseCancellation === true || body.noiseCancellation === 1 ? 1 : body.noiseCancellation === false || body.noiseCancellation === 0 ? 0 : -1);
+    if (out.noiseCancellation < 0) fail(400, 'Cancelamento de ruído inválido.');
+    out.screenResolution = body.screenResolution ?? current?.screen_resolution ?? '1080p';
+    if (!['720p','1080p','1440p','4k'].includes(out.screenResolution)) fail(400, 'Resolução inválida.');
+    out.screenFps = int('screenFps', current?.screen_fps ?? 30, 15, 60);
+    if (![15,30,60].includes(out.screenFps)) fail(400, 'FPS inválido.');
+    out.screenBitrate = int('screenBitrate', current?.screen_bitrate ?? 6000000, 500000, 50000000);
+    out.screenUserLimit = int('screenUserLimit', current?.screen_user_limit ?? 2, 1, 10);
+  }
+  return out;
+}
+
+async function saveChannelOverwrites(channelId, raw) {
+  if (raw == null) return;
+  if (!Array.isArray(raw) || raw.length > 100) fail(400, 'Lista de permissões inválida.');
+  await run('DELETE FROM channel_permission_overwrites WHERE channel_id = ?', channelId);
+  const seen = new Set();
+  for (const item of raw) {
+    if (!item || !['role','user'].includes(item.targetType)) fail(400, 'Alvo de permissão inválido.');
+    const targetId = String(item.targetId ?? '');
+    if (item.targetType === 'role' && !['member','mod'].includes(targetId)) fail(400, 'Cargo inválido.');
+    if (item.targetType === 'user' && !/^\\d+$/.test(targetId)) fail(400, 'Usuário inválido.');
+    if (item.targetType === 'user' && !await get('SELECT 1 FROM members WHERE server_id = (SELECT server_id FROM channels WHERE id = ?) AND user_id = ?', channelId, Number(targetId))) fail(400, 'O usuário não pertence ao servidor.');
+    const key = item.targetType + ':' + targetId;
+    if (seen.has(key)) fail(400, 'Alvo de permissão duplicado.');
+    seen.add(key);
+    const allow = Number(item.allow ?? 0), deny = Number(item.deny ?? 0);
+    if (!Number.isInteger(allow) || !Number.isInteger(deny) || allow < 0 || deny < 0 || allow > ALL_CHANNEL_PERMS || deny > ALL_CHANNEL_PERMS || (allow & deny)) fail(400, 'Bits de permissão inválidos.');
+    await run('INSERT INTO channel_permission_overwrites (channel_id,target_type,target_id,allow_bits,deny_bits) VALUES (?,?,?,?,?)', channelId, item.targetType, targetId, allow, deny);
+  }
 }
 
 export default function register(r) {
@@ -385,18 +430,26 @@ export default function register(r) {
     if (categoryId && !await get('SELECT 1 FROM categories WHERE id = ? AND server_id = ?', categoryId, server.id)) fail(400, 'Categoria inválida.');
     if ((await get('SELECT COUNT(*) AS c FROM channels WHERE server_id = ?', server.id)).c >= MAX_CHANNELS) fail(400, 'Limite de canais atingido.');
     const pos = (await get('SELECT COALESCE(MAX(position), -1) + 1 AS p FROM channels WHERE server_id = ?', server.id)).p;
+    const cfg = channelSettings(b, type);
     const id = await insert(
-      'INSERT INTO channels (server_id, category_id, type, name, topic, position, created_at) VALUES (?,?,?,?,?,?,?)',
+      `INSERT INTO channels (server_id, category_id, type, name, topic, position, created_at,
+       user_limit,audio_bitrate,audio_codec,noise_cancellation,screen_resolution,screen_fps,screen_bitrate,screen_user_limit)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       server.id, categoryId, type, name, topic, pos, Date.now(),
+      cfg.userLimit ?? 0, cfg.audioBitrate ?? 64000, cfg.audioCodec ?? 'auto', cfg.noiseCancellation ?? 1,
+      cfg.screenResolution ?? '1080p', cfg.screenFps ?? 30, cfg.screenBitrate ?? 6000000, cfg.screenUserLimit ?? 2,
     );
+    await saveChannelOverwrites(id, b.permissionOverwrites);
     await broadcastServerUpdate(server.id);
-    return { channel: { id, categoryId, type, name, topic, position: pos } };
+    return { channel: { id, categoryId, type, name, topic, position: pos, ...cfg } };
   });
 
   async function serverChannel(channelId, userId) {
     const ch = await get("SELECT * FROM channels WHERE id = ? AND type != 'dm'", channelId);
     if (!ch) fail(404, 'Canal não encontrado.');
-    await requirePerm(ch.server_id, userId, P.MANAGE_CHANNELS);
+    const { member, perms } = await requireMember(ch.server_id, userId);
+    const channelPerms = await channelPermissions(ch, member, userId);
+    if (!(perms & P.MANAGE_CHANNELS) && !(channelPerms & CHANNEL_PERM.MANAGE_CHANNEL)) fail(403, 'Você não tem permissão para gerenciar este canal.');
     return ch;
   }
 
@@ -412,8 +465,15 @@ export default function register(r) {
       if (cid && !await get('SELECT 1 FROM categories WHERE id = ? AND server_id = ?', cid, ch.server_id)) fail(400, 'Categoria inválida.');
       sets.push('category_id = ?'); vals.push(cid);
     }
+    const cfg = channelSettings(b, ch.type, ch);
+    const cfgCols = { userLimit:'user_limit', audioBitrate:'audio_bitrate', audioCodec:'audio_codec', noiseCancellation:'noise_cancellation', screenResolution:'screen_resolution', screenFps:'screen_fps', screenBitrate:'screen_bitrate', screenUserLimit:'screen_user_limit' };
+    for (const [key, col] of Object.entries(cfgCols)) if (key in cfg) { sets.push(`${col} = ?`); vals.push(cfg[key]); }
     if (sets.length) {
       await run(`UPDATE channels SET ${sets.join(', ')} WHERE id = ?`, ...vals, ch.id);
+      await broadcastServerUpdate(ch.server_id);
+    }
+    if ('permissionOverwrites' in b) {
+      await saveChannelOverwrites(ch.id, b.permissionOverwrites);
       await broadcastServerUpdate(ch.server_id);
     }
     return { ok: true };

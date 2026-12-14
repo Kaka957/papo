@@ -2,6 +2,8 @@
 import { get, all, marks } from './db.js';
 import { fail } from './http.js';
 import { isOnline } from './realtime.js';
+import { currentActivity } from './activity.js';
+import { readSettings } from './settings.js';
 
 // ------------------------------------------------------------ Permissões
 export const P = {
@@ -38,6 +40,30 @@ export async function requirePerm(serverId, userId, perm) {
   return ctx;
 }
 
+
+export const CHANNEL_PERM = {
+  VIEW_CHANNEL: 1, SEND_MESSAGES: 2, CONNECT: 4, SPEAK: 8,
+  VIDEO: 16, STREAM: 32, MANAGE_CHANNEL: 64, BYPASS_USER_LIMIT: 128,
+};
+export const ALL_CHANNEL_PERMS = 255;
+const DM_CHANNEL_PERMS = ALL_CHANNEL_PERMS & ~(CHANNEL_PERM.BYPASS_USER_LIMIT | CHANNEL_PERM.MANAGE_CHANNEL);
+
+export async function channelPermissions(channel, member, userId) {
+  if (!member) return 0;
+  if (member.role === 'owner') return ALL_CHANNEL_PERMS;
+  const rows = await all(
+    'SELECT target_type, target_id, allow_bits, deny_bits FROM channel_permission_overwrites WHERE channel_id = ?',
+    channel.id,
+  );
+  let bits = ALL_CHANNEL_PERMS & ~(CHANNEL_PERM.BYPASS_USER_LIMIT | CHANNEL_PERM.MANAGE_CHANNEL);
+  const apply = (row) => { bits = (bits & ~row.deny_bits) | row.allow_bits; };
+  const role = rows.find((x) => x.target_type === 'role' && x.target_id === member.role);
+  if (role) apply(role);
+  const user = rows.find((x) => x.target_type === 'user' && x.target_id === String(userId));
+  if (user) apply(user);
+  return bits;
+}
+
 /** Acesso a um canal (de servidor ou DM). Retorna { channel, server, member, perms }. */
 export async function requireChannel(channelId, userId) {
   const channel = await get('SELECT * FROM channels WHERE id = ?', channelId);
@@ -45,10 +71,15 @@ export async function requireChannel(channelId, userId) {
   if (channel.type === 'dm') {
     const ok = await get('SELECT 1 FROM dm_members WHERE channel_id = ? AND user_id = ?', channelId, userId);
     if (!ok) fail(404, 'Canal não encontrado.');
-    return { channel, server: null, member: null, perms: 0 };
+    // Conversa direta não tem cargos nem sobrescritas: os dois participantes podem tudo o que uma chamada
+    // permite (falar, vídeo, tela). Sem isto, `channelPerms` ficava indefinido e as rotas de voz recusavam
+    // câmera, tela e reativar o microfone nas chamadas privadas.
+    return { channel, server: null, member: null, perms: 0, channelPerms: DM_CHANNEL_PERMS };
   }
   const { server, member, perms } = await requireMember(channel.server_id, userId);
-  return { channel, server, member, perms };
+  const channelPerms = await channelPermissions(channel, member, userId);
+  if (!(channelPerms & CHANNEL_PERM.VIEW_CHANNEL)) fail(404, 'Canal não encontrado.');
+  return { channel, server, member, perms, channelPerms };
 }
 
 export async function serverMemberIds(serverId) {
@@ -94,6 +125,11 @@ export function presenceFor(u, viewerId) {
   return u.presence;
 }
 
+/** Atividade atual que `viewerId` pode ver: nenhuma se a pessoa está offline ou invisível (para os outros). */
+export function activityFor(u, viewerId) {
+  return presenceFor(u, viewerId) === 'offline' ? null : currentActivity(u.id);
+}
+
 /** Perfil público. Avatar/banner animados só aparecem enquanto o Papo Plus estiver ativo. */
 export function publicUser(u, viewerId) {
   const plus = isPlus(u);
@@ -107,6 +143,7 @@ export function publicUser(u, viewerId) {
     bio: u.bio,
     customStatus: u.custom_status,
     presence: presenceFor(u, viewerId),
+    activity: activityFor(u, viewerId),
     plus,
     nameColor: plus ? u.name_color : null,
     createdAt: u.created_at,
@@ -123,6 +160,8 @@ export function selfUser(u) {
     // Dados da própria conta (nunca vão para outras pessoas: publicUser não os inclui).
     email: u.email || null,
     emailVerified: !!u.email_verified_at,
+    // Preferências que valem em todos os aparelhos da pessoa (aparência, privacidade da atividade).
+    settings: readSettings(u.settings),
   };
 }
 
@@ -137,9 +176,25 @@ export async function serializeServer(server, member) {
   const perms = permsOf(server, member);
   const categories = await all('SELECT id, name, position FROM categories WHERE server_id = ? ORDER BY position, id', server.id);
   const channels = await all(
-    'SELECT id, category_id AS "categoryId", type, name, topic, position FROM channels WHERE server_id = ? ORDER BY position, id',
+    'SELECT id, category_id AS "categoryId", type, name, topic, position, user_limit AS "userLimit", audio_bitrate AS "audioBitrate", audio_codec AS "audioCodec", noise_cancellation AS "noiseCancellation", screen_resolution AS "screenResolution", screen_fps AS "screenFps", screen_bitrate AS "screenBitrate", screen_user_limit AS "screenUserLimit" FROM channels WHERE server_id = ? ORDER BY position, id',
     server.id,
   );
+  const visibleChannels = [];
+  for (const channel of channels) {
+    if (await channelPermissions(channel, member, member.user_id) & CHANNEL_PERM.VIEW_CHANNEL) visibleChannels.push(channel);
+  }
+  channels.splice(0, channels.length, ...visibleChannels);
+  const overwrites = await all(
+    `SELECT o.channel_id AS "channelId", o.target_type AS "targetType", o.target_id AS "targetId", o.allow_bits AS "allow", o.deny_bits AS "deny"
+     FROM channel_permission_overwrites o JOIN channels c ON c.id = o.channel_id WHERE c.server_id = ?`,
+    server.id,
+  );
+  const overwriteMap = new Map();
+  for (const o of overwrites) {
+    if (!overwriteMap.has(o.channelId)) overwriteMap.set(o.channelId, []);
+    overwriteMap.get(o.channelId).push(o);
+  }
+  for (const channel of channels) channel.permissionOverwrites = overwriteMap.get(channel.id) || [];
   const memberCount = (await get('SELECT COUNT(*) AS c FROM members WHERE server_id = ?', server.id)).c;
   return {
     id: server.id,

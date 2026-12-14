@@ -12,3 +12,24 @@ if (location.protocol === 'file:') contextBridge.exposeInMainWorld('papoDesktop'
   retry: () => ipcRenderer.invoke('papo:retry'),
   quit: () => ipcRenderer.invoke('papo:quit'),
 });
+
+// No site do Papo (http/https): trazer a janela para a frente (clique numa notificação) e a detecção automática de
+// atividade (Rich Presence), que é desligada por padrão. O processo principal confere que cada pedido vem do
+// servidor do Papo aberto na janela. Nada aqui dá acesso a arquivos nem executa comandos escolhidos pelo site.
+if (location.protocol === 'http:' || location.protocol === 'https:') contextBridge.exposeInMainWorld('papoNative', {
+  focus: () => ipcRenderer.send('papo:focus-window'),
+  activity: {
+    /** Liga/desliga e ajusta a detecção: { enabled, games, music, musicOthers, customGames: [{ exe, name }] }. */
+    configure: (opts) => ipcRenderer.invoke('papo:activity:configure', opts),
+    /** Estado atual: { supported, enabled, game, music, error }. */
+    state: () => ipcRenderer.invoke('papo:activity:state'),
+    /** Nomes dos programas abertos (para escolher um jogo que não está na lista). Não sai deste computador. */
+    processes: () => ipcRenderer.invoke('papo:activity:processes'),
+    /** Avisa quando o jogo ou a música detectados mudam. Devolve uma função para parar de ouvir. */
+    onChange: (fn) => {
+      const h = (_e, state) => fn(state);
+      ipcRenderer.on('papo:activity', h);
+      return () => ipcRenderer.removeListener('papo:activity', h);
+    },
+  },
+});

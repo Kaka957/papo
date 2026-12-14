@@ -8,7 +8,7 @@ import { startApp } from '../helpers.js';
 const app = await startApp({}, { mail: false });
 console.log(`Papo de teste em ${app.base} (banco: ${app.kind})\n`);
 let failed = 0;
-for (const f of ['friends.e2e.mjs', 'webrtc.e2e.mjs']) {
+for (const f of ['friends.e2e.mjs', 'layout.e2e.mjs', 'social.e2e.mjs', 'messages.e2e.mjs', 'webrtc.e2e.mjs']) {
   console.log(`▶ ${f}`);
   const code = await new Promise((resolve) => {
     const c = spawn(process.execPath, [fileURLToPath(new URL('./' + f, import.meta.url))], { stdio: 'inherit', env: { ...process.env, PAPO_URL: app.base } });

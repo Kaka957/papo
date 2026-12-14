@@ -8,7 +8,7 @@ O aplicativo é uma janela (Electron) que abre o **servidor central** do Papo. N
 Ordem de prioridade (`desktop/appurl.js`):
 
 1. variável de ambiente `PAPO_API_URL` (ou `PAPO_APP_URL`): administrador/testes;
-2. servidor escolhido pela pessoa (**Arquivo → Trocar servidor…**, guardado em `%APPDATA%\Papo\config.json`);
+2. servidor escolhido pela pessoa (tela de primeiro uso ou **Trocar servidor** na tela sem conexão; o menu Arquivo só existe no modo do dono, veja LEIA-ME; guardado em `%APPDATA%\Papo\config.json`);
 3. servidor embutido no instalador no momento do build (`app-config.json`).
 
 Sem nada configurado, o app mostra a tela **"Conectar ao servidor do Papo"** (valida o endereço consultando `/api/health`).
@@ -49,7 +49,7 @@ escreve o `latest.json` **por último** (o botão do site nunca aponta para um a
 `desktop/updater.js` usa `electron-updater` e só liga quando: app instalado (não portátil, não dev) **e** existe `PAPO_UPDATE_URL`/`updateUrl`.
 O builder gera o `latest.yml` e o `.blockmap`; o servidor os serve em `/downloads/` (a rota do app e o nginx/Caddy já os permitem).
 Fluxo: publicar a versão nova (aumente `version` no `package.json`) → o app instalado checa 15 s após abrir, baixa e pergunta se
-reinicia. **Menu Ajuda → Verificar atualizações** força a checagem. A versão portátil não se atualiza sozinha.
+reinicia. A checagem é automática; **Ajuda → Verificar atualizações** (modo do dono) força a checagem. A versão portátil não se atualiza sozinha.
 
 > Não foi possível testar uma atualização real (precisa de duas versões publicadas num servidor https). Teste antes de depender dela.
 

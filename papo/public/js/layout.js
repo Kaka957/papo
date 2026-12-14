@@ -4,7 +4,7 @@ import {
   S, P, can, nameOf, userColor, isUnread, mentionCount, ROLE_NAMES, PRESENCE_LABEL, saveCollapsed, emit, myVoiceChannel,
 } from './state.js';
 import { PUT, POST, fileUrl } from './api.js';
-import { avatarEl, contextMenu, popout, toastError, plusBadge, toast } from './ui.js';
+import { avatarEl, contextMenu, popout, toastError, plusBadge, toast, skeletonMembers, promptDialog } from './ui.js';
 import { go } from './nav.js';
 import { logo } from './auth.js';
 import * as voice from './voice.js';
@@ -14,6 +14,10 @@ import {
   openCreateCategory, openEditCategory, memberContextItems,
 } from './serverSettings.js';
 import { openSearch, openPins, openMentions } from './panels.js';
+import { F } from './friends.js';
+import { openSwitcher } from './switcher.js';
+import { activityLine } from './activity.js';
+import { isCompact, toggleNav, closeNavIfPhone, membersOpen, setMembersOpen } from './shell.js';
 
 export const R = {};
 
@@ -31,8 +35,14 @@ export function buildLayout(root) {
   R.side = h('aside', { class: 'side-panel hidden' });
   R.members = h('aside', { class: 'members', attrs: { 'aria-label': 'Membros' } });
   R.body = h('div', { class: 'main-body' }, R.chat, R.side, R.members);
-  R.main = h('main', { class: 'main' }, R.header, R.callStage, R.body);
-  root.append(h('div', { class: 'layout' }, R.rail, R.sidebar, R.main));
+  // Camada que cobre a conversa quando o painel de navegação está aberto no celular (tocar nela fecha).
+  R.mainScrim = h('div', { class: 'main-scrim', attrs: { 'aria-hidden': 'true' } });
+  // Camada escura atrás das gavetas de membros e de busca (tablet e celular). Fica dentro de <main>,
+  // no mesmo contexto de empilhamento das gavetas (senão, no celular, ela cobriria a própria gaveta).
+  R.drawerScrim = h('div', { class: 'drawer-scrim', attrs: { 'aria-hidden': 'true' } });
+  R.main = h('main', { class: 'main' }, R.header, R.callStage, R.body, R.mainScrim, R.drawerScrim);
+  R.layout = h('div', { class: 'layout' }, R.rail, R.sidebar, R.main);
+  root.append(R.layout);
 }
 
 export function renderAll() {
@@ -52,16 +62,20 @@ export function updateTitle() {
 }
 
 // ===================================================================== barra de servidores
-function railItem({ active, unread, mentions, tip, onClick, content, cls, onContext, testid }) {
-  const btn = h('button', { class: 'rail-btn', type: 'button', attrs: { 'data-tip': tip, 'aria-label': tip, 'data-testid': testid }, on: { click: onClick } }, content);
+function railItem({ active, unread, mentions, tip, onClick, content, cls, onContext, testid, extra }) {
+  const btn = h('button', {
+    class: 'rail-btn', type: 'button',
+    attrs: { 'data-tip': tip, 'aria-label': tip + (mentions ? `, ${mentions} menção(ões)` : unread ? ', não lido' : ''), 'data-testid': testid, 'aria-current': active ? 'page' : null },
+    on: { click: onClick },
+  }, content);
   if (onContext) btn.addEventListener('contextmenu', (e) => { e.preventDefault(); onContext(e); });
   return h('div', { class: ['rail-item', cls, active && 'active', unread && 'unread'] },
-    h('span', { class: 'pill' }), btn, mentions ? h('span', { class: 'badge' }, mentions > 99 ? '99+' : String(mentions)) : null);
+    h('span', { class: 'pill' }), btn, extra || null, mentions ? h('span', { class: 'badge' }, mentions > 99 ? '99+' : String(mentions)) : null);
 }
 
 export function serverIcon(s, size = 48) {
   return s.icon
-    ? h('img', { class: 'server-icon-img', src: fileUrl(s.icon), alt: '', draggable: false, style: { width: size + 'px', height: size + 'px' } })
+    ? h('img', { class: 'server-icon-img', src: fileUrl(s.icon), alt: '', draggable: false, dataset: { name: s.name }, style: { width: size + 'px', height: size + 'px' } })
     : h('span', { class: 'server-initials', text: initials(s.name) });
 }
 
@@ -72,8 +86,22 @@ export function renderRail() {
   for (const d of S.dms.values()) dmMentions += mentionCount(d.id);
   R.rail.append(railItem({
     active: S.current.serverId == null, tip: 'Mensagens diretas', mentions: dmMentions, cls: 'home', testid: 'home',
-    onClick: () => go(null, S.current.serverId == null ? S.current.channelId : null), content: logo(30),
+    onClick: () => go(null, S.current.serverId == null ? S.current.channelId : null), content: logo(30, '/img/logo-white.svg'),
   }));
+  // Conversas diretas com mensagens não lidas aparecem logo abaixo do Início (atalho de um clique).
+  const dmsBox = h('div', { class: 'rail-dms' });
+  const unreadDms = [...S.dms.values()]
+    .filter((d) => d.recipient && isUnread(d.id) && !(S.current.serverId == null && S.current.channelId === d.id))
+    .sort((a, b) => (b.lastMessageId || 0) - (a.lastMessageId || 0))
+    .slice(0, 6);
+  for (const d of unreadDms) {
+    const u = S.users.get(d.recipient.id) || d.recipient;
+    dmsBox.append(railItem({
+      cls: 'dm-rail', unread: true, mentions: mentionCount(d.id), tip: u.displayName, testid: 'rail-dm-' + d.id,
+      onClick: () => { go(null, d.id); closeNavIfPhone(); }, content: avatarEl(u, 48),
+    }));
+  }
+  R.rail.append(dmsBox);
   R.rail.append(h('div', { class: 'rail-sep' }));
   const list = h('div', { class: 'rail-servers' });
   for (const s of S.servers.values()) {
@@ -88,6 +116,7 @@ export function renderRail() {
     list.append(railItem({
       active: S.current.serverId === s.id, unread, mentions, tip: s.name, cls: [s.icon ? 'has-icon' : '', inVoice ? 'in-voice' : ''].join(' '),
       onClick: () => go(s.id, null), content: serverIcon(s), testid: 'server-' + s.id,
+      extra: inVoice ? h('span', { class: 'rail-voice', attrs: { 'aria-hidden': 'true' } }, icon('speaker', 12)) : null,
       onContext: (e) => contextMenu(e.clientX, e.clientY, [
         { label: 'Marcar como lido', onClick: () => markServerRead(s) },
         can(s.id, P.CREATE_INVITE) && { label: 'Convidar pessoas', onClick: () => openInvite(s) },
@@ -120,15 +149,24 @@ export function renderSidebar() {
   else renderHomeSidebar();
 }
 
+const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+
 function renderHomeSidebar() {
   clear(R.sbHeader);
   R.sbHeader.className = 'sb-header home';
-  R.sbHeader.append(h('button', { class: 'find-btn', type: 'button', text: 'Encontrar ou começar uma conversa', on: { click: () => openNewDm() } }));
+  R.sbHeader.append(h('button', {
+    class: 'find-btn', type: 'button', attrs: { 'data-testid': 'open-switcher', 'aria-keyshortcuts': 'Control+K' }, on: { click: () => openSwitcher() },
+  }, icon('search', 14), h('span', { text: 'Buscar conversas' }), h('span', { class: 'kbd', text: isMac ? '⌘K' : 'Ctrl K' })));
   clear(R.sbScroll);
+  const pending = F.incoming.size;
+  R.sbScroll.append(h('button', {
+    class: ['sb-nav-item', S.current.channelId == null && 'active'], type: 'button', attrs: { 'data-testid': 'nav-friends', 'aria-current': S.current.channelId == null ? 'page' : null },
+    on: { click: () => { go(null, null); closeNavIfPhone(); } },
+  }, icon('users', 20), h('span', { text: 'Amigos' }), pending ? h('span', { class: 'badge inline', text: String(pending), attrs: { 'aria-label': `${pending} pedido(s) de amizade` } }) : null));
   R.sbScroll.append(h('div', { class: 'sb-section-title' },
     h('span', { text: 'Mensagens diretas' }),
     iconBtn('plus', 'Nova mensagem direta', () => openNewDm(), { size: 16, cls: 'tiny' })));
-  if (!S.dms.size) R.sbScroll.append(h('p', { class: 'muted pad small', text: 'Nenhuma conversa ainda. Adicione amigos na tela Início ou clique no nome de alguém em um servidor e escolha "Enviar mensagem".' }));
+  if (!S.dms.size) R.sbScroll.append(h('p', { class: 'muted pad small', text: 'Nenhuma conversa ainda. Adicione amigos em "Amigos" ou clique no nome de alguém em um servidor e escolha "Enviar mensagem".' }));
   const dms = [...S.dms.values()].sort((a, b) => (b.lastMessageId || 0) - (a.lastMessageId || 0) || b.id - a.id);
   for (const d of dms) {
     const u = d.recipient ? S.users.get(d.recipient.id) || d.recipient : null;
@@ -137,13 +175,13 @@ function renderHomeSidebar() {
     const inCall = (S.voice.get(d.id)?.size || 0) > 0;
     R.sbScroll.append(h('button', {
       class: ['dm-item', S.current.channelId === d.id && 'active', unread && 'unread'],
-      type: 'button', attrs: { 'data-testid': 'dm-' + d.id },
-      on: { click: () => go(null, d.id) },
+      type: 'button', attrs: { 'data-testid': 'dm-' + d.id, 'aria-current': S.current.channelId === d.id ? 'page' : null },
+      on: { click: () => { go(null, d.id); closeNavIfPhone(); } },
     },
     avatarEl(u, 32, { presence: !!u }),
     h('div', { class: 'dm-text' },
       h('span', { class: 'dm-name', text: u ? u.displayName : 'Conta excluída' }),
-      u?.customStatus ? h('span', { class: 'dm-status', text: u.customStatus }) : null),
+      u?.activity ? activityLine(u.activity, 'dm-status') : u?.customStatus ? h('span', { class: 'dm-status', text: u.customStatus }) : null),
     inCall ? h('span', { class: 'dm-call', attrs: { 'data-tip': 'Chamada em andamento' } }, icon('phone', 14)) : null,
     n ? h('span', { class: 'badge inline' }, String(n)) : null));
   }
@@ -217,12 +255,15 @@ function channelRow(s, c, manage) {
     dataset: { channel: c.id },
   },
   h('button', {
-    class: 'channel-btn', type: 'button', attrs: { 'data-testid': 'channel-' + c.id, 'aria-label': (isText ? 'canal de texto ' : 'canal de voz ') + c.name },
-    on: { click: () => (isText ? go(s.id, c.id) : voice.joinChannel(c.id)) },
+    class: 'channel-btn', type: 'button',
+    attrs: { 'data-testid': 'channel-' + c.id, 'aria-label': (isText ? 'canal de texto ' : 'canal de voz ') + c.name + (n ? `, ${n} menção(ões)` : unread ? ', não lido' : ''), 'aria-current': active ? 'page' : null },
+    on: { click: () => { if (isText) go(s.id, c.id); else voice.joinChannel(c.id); closeNavIfPhone(); } },
   }, icon(isText ? 'hash' : 'speaker', 18, 'ch-icon'), h('span', { class: 'ch-name', text: c.name })),
-  c.type === 'voice' && vcount ? h('span', { class: 'ch-count', text: `${vcount}/${S.limits?.maxVoicePerRoom || 6}` }) : null,
+  c.type === 'voice' && vcount ? h('span', { class: 'ch-count', text: `${vcount}/${Math.min(c.userLimit > 0 ? c.userLimit : Infinity, S.limits?.maxVoicePerRoom || 6)}` }) : null,
   n ? h('span', { class: 'badge inline' }, String(n)) : null,
-  manage ? iconBtn('gear', 'Editar canal', () => openEditChannel(s, c), { size: 14, cls: 'tiny ch-gear' }) : null);
+  (manage || can(s.id, P.CREATE_INVITE)) ? h('span', { class: 'ch-tools' },
+    can(s.id, P.CREATE_INVITE) ? iconBtn('userPlus', 'Criar convite', () => openInvite(s), { size: 14, cls: 'tiny' }) : null,
+    manage ? iconBtn('gear', 'Editar canal', () => openEditChannel(s, c), { size: 14, cls: 'tiny ch-gear' }) : null) : null);
   row.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     contextMenu(e.clientX, e.clientY, [
@@ -252,10 +293,18 @@ function voiceUserRow(s, st) {
   h('span', { class: 'vu-icons' },
     st.screen ? h('span', { class: 'live-badge', text: 'AO VIVO' }) : null,
     st.video ? icon('video', 14) : null,
+    voice.userMutedLocally(st.userId) && st.userId !== S.me.id ? h('span', { attrs: { 'data-tip': 'Silenciado só para você' } }, icon('eyeOff', 14)) : null,
     st.deafened ? icon('headphonesOff', 14, 'red') : st.muted ? icon('micOff', 14, 'red') : null));
   row.addEventListener('contextmenu', (e) => {
     e.preventDefault();
-    contextMenu(e.clientX, e.clientY, memberContextItems(s, st.userId));
+    // Na mesma chamada: volume e "silenciar para mim" (só neste aparelho) vêm primeiro.
+    const sameCall = st.userId !== S.me.id && voice.currentRoom() != null && S.voice.get(voice.currentRoom())?.has(st.userId);
+    contextMenu(e.clientX, e.clientY, [
+      sameCall && { label: 'Volume…', icon: 'headphones', onClick: () => voice.openVolumeMenu(st.userId, { x: e.clientX, y: e.clientY }) },
+      sameCall && { label: 'Silenciar para mim', checked: voice.userMutedLocally(st.userId), onClick: () => voice.setUserMutedLocally(st.userId, !voice.userMutedLocally(st.userId)) },
+      sameCall && 'sep',
+      ...memberContextItems(s, st.userId),
+    ]);
   });
   return row;
 }
@@ -354,7 +403,13 @@ export function renderHeader() {
     class: 'header-search', type: 'search', placeholder: 'Buscar', attrs: { 'aria-label': 'Buscar mensagens', 'data-testid': 'search-input' },
   });
   searchInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && searchInput.value.trim()) openSearch(searchInput.value.trim()); });
+  // No celular o campo de busca não cabe no cabeçalho: um botão abre a busca numa janela.
+  const searchBtn = iconBtn('search', 'Buscar mensagens', async () => {
+    const q = await promptDialog({ title: 'Buscar mensagens', label: 'O que você procura?', confirmLabel: 'Buscar', maxLength: 200, help: 'Dica: de:usuario, tem:imagem, tem:arquivo, tem:link' + (serverId != null ? ', em:canal' : '') + '.' });
+    if (q?.trim()) openSearch(q.trim());
+  }, { cls: 'header-search-btn' });
 
+  R.header.append(iconBtn('menu', 'Abrir navegação', () => toggleNav(), { cls: 'mobile-nav-btn' }));
   if (serverId != null) {
     const s = S.servers.get(serverId);
     const c = s?.channels.find((x) => x.id === channelId);
@@ -366,13 +421,16 @@ export function renderHeader() {
           on: { click: () => import('./ui.js').then((ui) => ui.modal({ title: '#' + c.name, body: h('p', { class: 'topic-full', text: c.topic }), actions: [{ label: 'Fechar', kind: 'primary' }] })) },
         }));
       }
+      // Computador: liga/desliga a coluna de membros (e lembra a escolha). Tablet/celular: abre a gaveta.
+      const shown = isCompact() ? membersOpen() : S.showMembers;
       right.append(
         iconBtn('pin', 'Mensagens fixadas', (e) => openPins(c.id, e.currentTarget)),
-        iconBtn('users', S.showMembers ? 'Ocultar lista de membros' : 'Mostrar lista de membros', () => {
+        iconBtn('users', shown ? 'Ocultar lista de membros' : 'Mostrar lista de membros', () => {
+          if (isCompact()) { setMembersOpen(!membersOpen()); return; }
           S.showMembers = !S.showMembers;
           localStorage.setItem('papo.members', S.showMembers ? '1' : '0');
           renderHeader(); renderMembers();
-        }, { active: S.showMembers }),
+        }, { active: shown }),
       );
     } else {
       R.header.append(h('h1', { class: 'header-title', text: s ? s.name : '' }));
@@ -393,9 +451,9 @@ export function renderHeader() {
     }
     right.append(iconBtn('pin', 'Mensagens fixadas', (e) => openPins(channelId, e.currentTarget)));
   } else {
-    R.header.append(icon('message', 20, 'header-icon'), h('h1', { class: 'header-title', text: 'Início' }));
+    R.header.append(icon('users', 20, 'header-icon'), h('h1', { class: 'header-title', text: 'Amigos' }));
   }
-  if (channelId != null) right.append(searchInput);
+  if (channelId != null) right.append(searchInput, searchBtn);
   right.append(iconBtn('inbox', 'Menções recentes', (e) => openMentions(e.currentTarget)));
   R.header.append(right);
 }
@@ -405,11 +463,13 @@ export function renderMembers() {
   if (!R.members) return;
   clear(R.members);
   const { serverId, channelId } = S.current;
-  const show = serverId != null && channelId != null && S.showMembers && R.side.classList.contains('hidden');
+  // No tablet/celular a lista fica pronta fora da tela (gaveta); aparece com o botão ou deslizando.
+  const compact = isCompact();
+  const show = serverId != null && channelId != null && (compact || (S.showMembers && R.side.classList.contains('hidden')));
   R.members.classList.toggle('hidden', !show);
-  if (!show) return;
+  if (!show) { if (membersOpen()) setMembersOpen(false); return; }
   const map = S.members.get(serverId);
-  if (!map) { R.members.append(h('p', { class: 'muted pad small', text: 'Carregando membros…' })); emit('need-members', serverId); return; }
+  if (!map) { R.members.append(skeletonMembers()); emit('need-members', serverId); return; }
   const s = S.servers.get(serverId);
   const all = [...map.values()].map((m) => ({ m, u: S.users.get(m.userId) || m.user }));
   const sortName = (a, b) => nameOf(a.u.id, serverId).localeCompare(nameOf(b.u.id, serverId), 'pt-BR');
@@ -436,7 +496,7 @@ export function renderMembers() {
           x.m.role === 'owner' ? h('span', { class: 'crown', attrs: { 'data-tip': 'Dono do servidor' } }, icon('crown', 14)) : null,
           x.m.role === 'mod' ? h('span', { class: 'mod-icon', attrs: { 'data-tip': 'Moderador' } }, icon('shield', 14)) : null,
           x.u.plus ? plusBadge(true) : null),
-        x.u.customStatus && !off ? h('span', { class: 'member-status', text: x.u.customStatus }) : null));
+        off ? null : x.u.activity ? activityLine(x.u.activity, 'member-status') : x.u.customStatus ? h('span', { class: 'member-status', text: x.u.customStatus }) : null));
       row.addEventListener('contextmenu', (e) => { e.preventDefault(); contextMenu(e.clientX, e.clientY, memberContextItems(s, x.u.id)); });
       R.members.append(row);
     }
@@ -457,12 +517,22 @@ export function renderUserPanel() {
     avatarEl(me, 32, { presence: true }),
     h('div', { class: 'me-text' },
       h('span', { class: 'me-name' }, h('span', { class: 'ellipsis', text: me.displayName }), me.plus ? plusBadge(true) : null),
-      h('span', { class: 'me-sub', text: me.customStatus || '@' + me.username }))),
+      me.activity ? activityLine(me.activity, 'me-sub') : h('span', { class: 'me-sub', text: me.customStatus || '@' + me.username }))),
     h('div', { class: 'me-tools' },
-      iconBtn(prefs.muted ? 'micOff' : 'mic', prefs.muted ? 'Ativar microfone' : 'Silenciar microfone', () => voice.toggleMute(), { cls: prefs.muted ? 'red' : '' }),
-      iconBtn(prefs.deafened ? 'headphonesOff' : 'headphones', prefs.deafened ? 'Ativar áudio' : 'Ensurdecer', () => voice.toggleDeafen(), { cls: prefs.deafened ? 'red' : '' }),
+      withAudioMenu(iconBtn(prefs.muted ? 'micOff' : 'mic', prefs.muted ? 'Ativar microfone (clique direito: opções de áudio)' : 'Silenciar microfone (clique direito: opções de áudio)', () => voice.toggleMute(), { cls: prefs.muted ? 'red' : '' })),
+      withAudioMenu(iconBtn(prefs.deafened ? 'headphonesOff' : 'headphones', prefs.deafened ? 'Ativar áudio (clique direito: opções de áudio)' : 'Ensurdecer (clique direito: opções de áudio)', () => voice.toggleDeafen(), { cls: prefs.deafened ? 'red' : '' })),
       iconBtn('gear', 'Configurações do usuário', () => openUserSettings())),
   );
+}
+
+/** Clique com o botão direito no microfone/fone: escolher entrada, saída e supressão de ruído. */
+function withAudioMenu(btn) {
+  btn.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    const r = btn.getBoundingClientRect();
+    voice.openAudioMenu(r.left, r.top).catch((err) => toastError(err));
+  });
+  return btn;
 }
 
 export { toast };

@@ -2,7 +2,7 @@
 import { h, icon, iconBtn, clear, fmtStamp, fmtLongDate, initials } from './dom.js';
 import { S, P, can, PERM_LABELS, ROLE_NAMES, ROLE_RANK, nameOf, memberOf, putUser, emit, on } from './state.js';
 import { GET, POST, PATCH, PUT, DELETE, upload, fileUrl } from './api.js';
-import { modal, popout, contextMenu, toast, toastError, confirmDialog, promptDialog, avatarEl, closePopout } from './ui.js';
+import { modal, popout, contextMenu, toast, toastError, confirmDialog, promptDialog, avatarEl, closePopout, settingsMobile } from './ui.js';
 import { go } from './nav.js';
 import { openProfileCard, openDmWith } from './profile.js';
 
@@ -211,9 +211,16 @@ export function openCreateChannel(server, categoryId) {
   let type = 'text';
   const name = h('input', { class: 'input', placeholder: 'novo-canal', maxLength: 100, attrs: { 'data-testid': 'channel-name' } });
   const cat = categorySelect(server, categoryId);
+  const voice = voiceOptions();
+  const overwrites = overwriteEditor(server);
+  const voiceWrap = h('div', { class: 'col gap' }, voice.element);
+  voiceWrap.hidden = true;
   const radio = (val, label, desc, ic) => {
     const r = h('input', { type: 'radio', name: 'chtype', value: val, checked: val === type });
-    r.addEventListener('change', () => { type = val; name.placeholder = val === 'text' ? 'novo-canal' : 'Novo canal de voz'; });
+    r.addEventListener('change', () => {
+      type = val; name.placeholder = val === 'text' ? 'novo-canal' : 'Novo canal de voz';
+      voiceWrap.hidden = type !== 'voice';
+    });
     return h('label', { class: 'radio-card' }, r, icon(ic, 22), h('div', {}, h('strong', { text: label }), h('span', { class: 'muted small', text: desc })));
   };
   modal({
@@ -222,11 +229,16 @@ export function openCreateChannel(server, categoryId) {
       h('span', { class: 'label', text: 'Tipo de canal' }),
       radio('text', 'Canal de texto', 'Mensagens, imagens, emojis, opiniões e piadas', 'hash'),
       radio('voice', 'Canal de voz', 'Conversem com voz, vídeo e compartilhamento de tela', 'speaker'),
-      field('Nome do canal', name),
-      field('Categoria', cat),
+      field('Nome do canal', name), field('Categoria', cat),
+      voiceWrap,
+      h('h4', { text: 'Permissões do canal' }), overwrites.element,
     ],
     actions: [{ label: 'Cancelar', kind: 'link' }, { label: 'Criar canal', kind: 'primary', submit: true, onClick: async () => {
-      const { channel } = await POST(`/api/servers/${server.id}/channels`, { name: name.value, type, categoryId: cat.value ? Number(cat.value) : null });
+      const config = type === 'voice' ? voice.value() : {};
+      const { channel } = await POST(`/api/servers/${server.id}/channels`, {
+        name: name.value, type, categoryId: cat.value ? Number(cat.value) : null,
+        ...config, permissionOverwrites: overwrites.value(),
+      });
       if (channel.type === 'text') setTimeout(() => go(server.id, channel.id), 50);
     } }],
   });
@@ -236,9 +248,17 @@ export function openEditChannel(server, channel) {
   const name = h('input', { class: 'input', value: channel.name, maxLength: 100 });
   const topic = h('textarea', { class: 'input', value: channel.topic || '', maxLength: 1024, rows: 3, placeholder: 'Conte para todo mundo do que se trata este canal.' });
   const cat = categorySelect(server, channel.categoryId);
+  const voice = voiceOptions(channel);
+  const overwrites = overwriteEditor(server, channel.permissionOverwrites || []);
   modal({
     title: channel.type === 'text' ? `Editar #${channel.name}` : `Editar ${channel.name}`,
-    body: [field('Nome do canal', name), channel.type === 'text' ? field('Tópico do canal', topic) : null, field('Categoria', cat)],
+    body: [
+      field('Nome do canal', name),
+      channel.type === 'text' ? field('Tópico do canal', topic) : null,
+      field('Categoria', cat),
+      channel.type === 'voice' ? voice.element : null,
+      h('h4', { text: 'Permissões do canal' }), overwrites.element,
+    ],
     actions: [
       { label: 'Excluir canal', kind: 'danger-outline', onClick: async () => {
         if (!(await confirmDialog({ title: 'Excluir canal', message: `Tem certeza de que deseja excluir ${channel.type === 'text' ? '#' : ''}${channel.name}? Todas as mensagens serão apagadas. Não dá para desfazer.`, confirmLabel: 'Excluir canal', danger: true }))) return false;
@@ -247,7 +267,11 @@ export function openEditChannel(server, channel) {
       } },
       { label: 'Cancelar', kind: 'link' },
       { label: 'Salvar', kind: 'primary', submit: true, onClick: async () => {
-        await PATCH(`/api/channels/${channel.id}`, { name: name.value, topic: topic.value, categoryId: cat.value ? Number(cat.value) : null });
+        await PATCH(`/api/channels/${channel.id}`, {
+          name: name.value, topic: topic.value, categoryId: cat.value ? Number(cat.value) : null,
+          ...(channel.type === 'voice' ? voice.value() : {}),
+          permissionOverwrites: overwrites.value(),
+        });
       } },
     ],
   });
@@ -382,6 +406,7 @@ export function openServerSettings(server) {
     if (t[0] === 'h') nav.append(h('h4', { text: t[1] }));
     else nav.append(h('button', { class: ['settings-tab', t[0] === 'excluir' && 'danger'], type: 'button', dataset: { tab: t[0] }, text: t[1], on: { click: () => show(t[0]) } }));
   }
+  settingsMobile(overlay, nav);
   document.body.append(overlay);
   const onKey = (e) => { if (e.key === 'Escape' && !document.querySelector('.modal-backdrop, .popout')) { e.preventDefault(); close(); } };
   document.addEventListener('keydown', onKey);

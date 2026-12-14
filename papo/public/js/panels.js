@@ -1,6 +1,6 @@
 // Painéis: resultados de busca, mensagens fixadas e menções recentes.
 import { h, icon, iconBtn, clear, fmtStamp } from './dom.js';
-import { S, P, can, nameOf, userColor, findChannel, putUser } from './state.js';
+import { S, P, can, nameOf, userColor, findChannel, putUser, emit } from './state.js';
 import { GET, DELETE } from './api.js';
 import { avatarEl, popout, toastError, closePopout } from './ui.js';
 import { renderContent } from './markdown.js';
@@ -35,6 +35,7 @@ export async function openSearch(query, offset = 0) {
   else return;
   clear(R.side);
   R.side.classList.remove('hidden');
+  emit('side-opened');
   renderMembers();
   const list = h('div', { class: 'side-list' }, h('p', { class: 'muted pad', text: 'Buscando…' }));
   R.side.append(

@@ -26,7 +26,7 @@ export const APP_CSP = [
   "frame-ancestors 'none'",
   "form-action 'self'",
   "manifest-src 'self'",
-  "worker-src 'none'",
+  "worker-src 'self'",
 ].join('; ');
 
 export function securityHeaders(res) {
@@ -216,4 +216,5 @@ export const limiters = {
   reset: new RateLimiter(20, 15 * 60_000),
   social: new RateLimiter(30, 60_000),
   userSearch: new RateLimiter(30, 60_000),
+  activity: new RateLimiter(40, 60_000), // atividade (Rich Presence): troca de música/jogo, com folga
 };

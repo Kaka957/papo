@@ -79,6 +79,17 @@ function pushRecent(v) {
   localStorage.setItem(RECENT_KEY, JSON.stringify(r.slice(0, 16)));
 }
 
+export { pushRecent as rememberEmoji };
+
+const QUICK_DEFAULT = ['👍', '❤️', '😂'];
+/** Três reações rápidas para a barra da mensagem: as mais recentes da pessoa (completadas com as padrão). */
+export function quickReactions() {
+  const plus = !!S.me?.plus;
+  const out = recent().filter((v) => plus || !v.startsWith('px:'));
+  for (const d of QUICK_DEFAULT) if (out.length < 3 && !out.includes(d)) out.push(d);
+  return out.slice(0, 3);
+}
+
 /** Elemento visual de um emoji (Unicode ou "px:nome"). */
 export function emojiNode(value, cls = 'emoji') {
   if (value.startsWith('px:')) {

@@ -78,6 +78,10 @@ export const config = {
   turnSecret: env.TURN_SECRET || '',
   turnTtl: int(env.TURN_TTL_SECONDS, 6 * 3600),
 
+  // ---- Notificações push (celular, Mac, navegador fechado) ----
+  // Deixe vazio: o Papo gera as chaves sozinho e guarda em DATA_DIR/vapid.json. (npx web-push generate-vapid-keys gera um par.)
+  vapid: { publicKey: env.VAPID_PUBLIC_KEY || '', privateKey: env.VAPID_PRIVATE_KEY || '', subject: env.VAPID_SUBJECT || '' },
+
   // Marco Civil da Internet, art. 15: registros de acesso por 6 meses.
   accessLogDays: int(env.ACCESS_LOG_DAYS, 183),
   sessionDays: int(env.SESSION_DAYS, 30),

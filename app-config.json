@@ -1,5 +1,6 @@
 {
   "appUrl": "",
   "updateUrl": "",
-  "lockServer": false
+  "lockServer": false,
+  "adminKeyHash": ""
 }

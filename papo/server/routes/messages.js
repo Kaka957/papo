@@ -3,9 +3,10 @@ import { get, all, run, insert, tx, marks, foldText } from '../db.js';
 import { fail, limit, limiters } from '../http.js';
 import * as v from '../validate.js';
 import {
-  P, requireChannel, channelAudience, dmMemberIds, areFriends, blockedEitherWay, serializeMessages, serializeMessage, publicUser, isPlus, requireMember,
+  P, CHANNEL_PERM, requireChannel, channelAudience, dmMemberIds, areFriends, blockedEitherWay, serializeMessages, serializeMessage, publicUser, isPlus, requireMember,
 } from '../model.js';
 import { emitToUsers } from '../realtime.js';
+import { pushMessage } from '../push.js';
 import { limitsFor } from './auth.js';
 import { PLUS_EMOJI_NAMES, FLAG_PLUS_EMOJI, PLUS_TOKEN_RE } from '../plusEmoji.js';
 
@@ -111,7 +112,8 @@ export default function register(r) {
 
   // -------------------------------------------------------------- enviar
   r.post('/api/channels/:channelId/messages', async (ctx) => {
-    const { channel } = await textChannel(ctx.params.channelId, ctx.user.id);
+    const { channel, channelPerms } = await textChannel(ctx.params.channelId, ctx.user.id);
+    if (channel.type !== 'dm' && !(channelPerms & CHANNEL_PERM.SEND_MESSAGES)) fail(403, 'Você não tem permissão para enviar mensagens neste canal.');
     limit(limiters.message, 'msg:' + ctx.user.id, 'Você está enviando mensagens rápido demais.');
     if (channel.type === 'dm') {
       const other = (await dmMemberIds(channel.id)).find((id) => id !== ctx.user.id);
@@ -155,7 +157,13 @@ export default function register(r) {
     });
     const msg = await serializeMessage(await get('SELECT * FROM messages WHERE id = ?', id), 0);
     if (typeof b.nonce === 'string' && b.nonce.length <= 64) msg.nonce = b.nonce;
-    emitToUsers(await channelAudience(channel), 'message_create', msg);
+    const audience = await channelAudience(channel);
+    emitToUsers(audience, 'message_create', msg);
+    // Notificação push para celulares/Mac/navegadores (em segundo plano: não atrasa a resposta).
+    (async () => {
+      const serverName = channel.server_id ? (await get('SELECT name FROM servers WHERE id = ?', channel.server_id))?.name || '' : '';
+      await pushMessage({ channel, serverName, author: msg.author, msg, audienceIds: audience });
+    })().catch(() => {});
     return { message: msg };
   });
 

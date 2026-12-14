@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Compartilhar tela — Papo</title>
+  <link rel="stylesheet" href="picker.css">
+</head>
+<body>
+  <header class="pk-head">
+    <div>
+      <h1>Compartilhar a tela</h1>
+      <p class="muted">Escolha o que as outras pessoas da chamada vão ver. Só o que você escolher é compartilhado.</p>
+    </div>
+    <div class="pk-tabs" role="tablist" aria-label="Tipo">
+      <button id="tab-screen" class="pk-tab active" type="button" role="tab" aria-selected="true" data-kind="screen">Telas <span class="pk-count" id="count-screen"></span></button>
+      <button id="tab-window" class="pk-tab" type="button" role="tab" aria-selected="false" data-kind="window">Janelas <span class="pk-count" id="count-window"></span></button>
+    </div>
+  </header>
+  <main id="grid" class="pk-grid" role="listbox" aria-label="Telas e janelas disponíveis" tabindex="-1"></main>
+  <footer class="pk-foot">
+    <p class="muted small" id="hint">Dica: dê dois cliques para compartilhar na hora. Para parar, use o botão de tela na chamada.</p>
+    <div class="pk-actions">
+      <button id="cancel" class="secondary" type="button">Cancelar</button>
+      <button id="share" type="button" disabled>Compartilhar</button>
+    </div>
+  </footer>
+  <script src="picker.js"></script>
+</body>
+</html>

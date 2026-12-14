@@ -2,6 +2,9 @@
 import { h, icon, clear } from './dom.js';
 import { S, avatarUrl, PRESENCE_LABEL } from './state.js';
 
+/** Escala da interface escolhida em Aparência (1 = 100%). Definida por appearance.js em --zoom. */
+export const zoom = () => Number(document.documentElement.style.getPropertyValue('--zoom')) || 1;
+
 // ------------------------------------------------------------------- pilha de camadas (Esc fecha a de cima)
 const layers = [];
 function pushLayer(close) { layers.push(close); }
@@ -16,18 +19,21 @@ document.addEventListener('keydown', (e) => {
 export const hasLayer = () => layers.length > 0;
 
 // ------------------------------------------------------------------- avisos
+const TOAST_ICONS = { info: 'info', success: 'check', error: 'alert' };
 export function toast(message, type = 'info', ms = 4000) {
   let wrap = document.querySelector('.toasts');
   if (!wrap) { wrap = h('div', { class: 'toasts', attrs: { role: 'status', 'aria-live': 'polite' } }); document.body.append(wrap); }
-  const t = h('div', { class: ['toast', type] }, message);
+  const t = h('div', { class: ['toast', type] }, h('span', { class: 'toast-icon' }, icon(TOAST_ICONS[type] || 'info', 16)), h('span', {}, message));
   wrap.append(t);
+  // No máximo 4 avisos ao mesmo tempo: os mais antigos saem primeiro.
+  while (wrap.children.length > 4) wrap.firstChild.remove();
   setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 300); }, ms);
 }
 export const toastError = (e) => toast(e?.message || String(e), 'error');
 
 // ------------------------------------------------------------------- modal
-export function modal({ title, subtitle, body, actions = [], onClose, cls = '', dismissable = true }) {
-  const backdrop = h('div', { class: 'modal-backdrop' });
+export function modal({ title, subtitle, body, actions = [], onClose, cls = '', backdropCls = '', dismissable = true }) {
+  const backdrop = h('div', { class: ['modal-backdrop', backdropCls] });
   const err = h('div', { class: 'form-error', attrs: { role: 'alert' } });
   let closed = false;
   const close = () => {
@@ -35,7 +41,7 @@ export function modal({ title, subtitle, body, actions = [], onClose, cls = '', 
     closed = true;
     popLayer(close);
     backdrop.classList.add('out');
-    setTimeout(() => backdrop.remove(), 150);
+    setTimeout(() => backdrop.remove(), 170);
     onClose?.();
   };
   const buttons = actions.map((a) => {
@@ -62,7 +68,7 @@ export function modal({ title, subtitle, body, actions = [], onClose, cls = '', 
       subtitle && h('p', { class: 'muted', text: subtitle }),
       dismissable && h('button', { class: 'modal-x icon-btn', type: 'button', attrs: { 'aria-label': 'Fechar' }, on: { click: close } }, icon('x', 20))),
     h('div', { class: 'modal-body' }, body, err),
-    buttons.length && h('div', { class: 'modal-foot' }, buttons),
+    buttons.length ? h('div', { class: 'modal-foot' }, buttons) : null, // (sem botões não desenha nada; antes aparecia um "0")
   );
   form.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -116,7 +122,13 @@ export function popout(anchor, content, { placement = 'right', cls = '', offset 
   closePopout();
   const box = h('div', { class: ['popout', cls], attrs: { role: 'dialog' } }, content);
   document.body.append(box);
-  const r = anchor instanceof Element ? anchor.getBoundingClientRect() : { left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y, width: 0, height: 0 };
+  // Com a escala da interface (zoom do CSS), as coordenadas da tela precisam ser divididas pelo zoom
+  // para virarem posições da página. Sem escala, z = 1 e nada muda.
+  const z = zoom();
+  const s = anchor instanceof Element ? anchor.getBoundingClientRect() : { left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y };
+  const r = { left: s.left / z, right: s.right / z, top: s.top / z, bottom: s.bottom / z };
+  const vw = innerWidth / z;
+  const vh = innerHeight / z;
   const bw = box.offsetWidth;
   const bh = box.offsetHeight;
   let x;
@@ -125,64 +137,123 @@ export function popout(anchor, content, { placement = 'right', cls = '', offset 
   else if (placement === 'left') { x = r.left - bw - offset; y = r.top; }
   else if (placement === 'top') { x = r.left; y = r.top - bh - offset; }
   else { x = r.left; y = r.bottom + offset; }
-  x = Math.max(8, Math.min(x, innerWidth - bw - 8));
-  y = Math.max(8, Math.min(y, innerHeight - bh - 8));
+  x = Math.max(8, Math.min(x, vw - bw - 8));
+  y = Math.max(8, Math.min(y, vh - bh - 8));
   box.style.setProperty('left', x + 'px');
   box.style.setProperty('top', y + 'px');
+  // A animação de abertura "cresce" a partir do lado da âncora.
+  box.style.setProperty('--origin', `${y + bh / 2 < r.top ? 'bottom' : 'top'} ${x + bw / 2 < r.left ? 'right' : 'left'}`);
+  // Menus: setas, Home e End percorrem os itens.
+  box.addEventListener('keydown', (e) => {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+    const items = [...box.querySelectorAll('button.menu-item:not(:disabled)')];
+    if (!items.length) return;
+    e.preventDefault();
+    const i = items.indexOf(document.activeElement);
+    let j;
+    if (e.key === 'Home') j = 0;
+    else if (e.key === 'End') j = items.length - 1;
+    else if (e.key === 'ArrowDown') j = i < 0 ? 0 : (i + 1) % items.length;
+    else j = i < 0 ? items.length - 1 : (i - 1 + items.length) % items.length;
+    items[j].focus();
+  });
   const onDown = (e) => { if (!box.contains(e.target) && !(anchor instanceof Element && anchor.contains(e.target))) close(); };
   const close = () => {
     if (openPopout !== close) return;
     openPopout = null;
     popLayer(close);
     document.removeEventListener('mousedown', onDown, true);
+    document.removeEventListener('touchstart', onDown, true);
     box.remove();
   };
-  setTimeout(() => document.addEventListener('mousedown', onDown, true), 0);
+  setTimeout(() => { document.addEventListener('mousedown', onDown, true); document.addEventListener('touchstart', onDown, true); }, 0);
   openPopout = close;
   pushLayer(close);
   return { close, el: box };
 }
 
 // ------------------------------------------------------------------- menu de contexto
-export function contextMenu(x, y, items) {
+/**
+ * Itens: { label, onClick, danger, disabled, icon, checked } | { header: 'Título' } | 'sep'.
+ * "checked" (true/false) mostra a coluna de marcação ✓ (para listas de escolha e opções liga/desliga).
+ */
+export function contextMenu(x, y, items, { cls = '' } = {}) {
   const list = h('div', { class: 'menu', attrs: { role: 'menu' } });
   let p;
   for (const it of items) {
     if (!it) continue;
     if (it === 'sep') { list.append(h('div', { class: 'menu-sep' })); continue; }
+    if (it.header) { list.append(h('div', { class: 'menu-header', text: it.header })); continue; }
+    const hasCheck = 'checked' in it;
     list.append(h('button', {
-      class: ['menu-item', it.danger && 'danger'],
+      class: ['menu-item', it.danger && 'danger', hasCheck && 'has-check', it.checked && 'checked'],
       type: 'button',
       disabled: !!it.disabled,
-      attrs: { role: 'menuitem' },
+      attrs: { role: hasCheck ? 'menuitemradio' : 'menuitem', 'aria-checked': hasCheck ? String(!!it.checked) : null, title: it.label },
       on: { click: () => { p.close(); it.onClick?.(); } },
-    }, h('span', { text: it.label }), it.icon && icon(it.icon, 16)));
+    }, hasCheck ? h('span', { class: 'menu-check' }, it.checked ? icon('check', 14) : null) : null, h('span', { class: 'menu-label', text: it.label }), it.icon && icon(it.icon, 16)));
   }
-  p = popout({ x, y }, list, { placement: 'bottom', cls: 'menu-pop', offset: 2 });
-  list.querySelector('button')?.focus();
+  p = popout({ x, y }, list, { placement: 'bottom', cls: ['menu-pop', cls].filter(Boolean).join(' '), offset: 2 });
+  (list.querySelector('.menu-item.checked') || list.querySelector('button'))?.focus();
   return p;
 }
 
 // ------------------------------------------------------------------- dicas (tooltips) para [data-tip]
-let tip;
-document.addEventListener('mouseover', (e) => {
-  const t = e.target.closest?.('[data-tip]');
-  if (!t) { tip?.remove(); tip = null; return; }
-  if (tip && tip.dataset.for === t.dataset.tip) return;
+// Aparecem após um instante (na barra de servidores, na hora), com seta apontando para o elemento.
+// Em telas de toque não aparecem (o CSS esconde): lá não existe "passar o mouse".
+let tip = null;
+let tipTarget = null;
+let tipTimer = null;
+function hideTip() {
+  clearTimeout(tipTimer);
   tip?.remove();
-  tip = h('div', { class: 'tooltip', dataset: { for: t.dataset.tip }, text: t.dataset.tip });
+  tip = null;
+  tipTarget = null;
+}
+function showTip(t) {
+  if (!t.isConnected || !t.dataset.tip) return;
+  tip?.remove();
+  tip = h('div', { class: 'tooltip', dataset: { for: t.dataset.tip }, text: t.dataset.tip, attrs: { role: 'tooltip' } });
   document.body.append(tip);
-  const r = t.getBoundingClientRect();
-  const side = t.closest('.rail') ? 'right' : 'top';
+  const z = zoom(); // escala da interface: coordenadas da tela → posições da página
+  const sr = t.getBoundingClientRect();
+  const r = { left: sr.left / z, right: sr.right / z, top: sr.top / z, bottom: sr.bottom / z, width: sr.width / z, height: sr.height / z };
+  const tw = tip.offsetWidth;
+  const th = tip.offsetHeight;
   let x;
   let y;
-  if (side === 'right') { x = r.right + 12; y = r.top + r.height / 2 - tip.offsetHeight / 2; tip.classList.add('right'); }
-  else { x = r.left + r.width / 2 - tip.offsetWidth / 2; y = r.top - tip.offsetHeight - 8; }
-  if (y < 4) { y = r.bottom + 8; }
-  tip.style.setProperty('left', Math.max(4, Math.min(x, innerWidth - tip.offsetWidth - 4)) + 'px');
+  if (t.closest('.rail')) {
+    tip.classList.add('right');
+    x = r.right + 12;
+    y = r.top + r.height / 2 - th / 2;
+  } else {
+    x = r.left + r.width / 2 - tw / 2;
+    y = r.top - th - 10;
+    if (y < 4) { y = r.bottom + 10; tip.classList.add('below'); }
+    const clamped = Math.max(6, Math.min(x, innerWidth / z - tw - 6));
+    tip.style.setProperty('--arrow-x', Math.max(10, Math.min(tw - 10, r.left + r.width / 2 - clamped)) + 'px');
+    x = clamped;
+  }
+  tip.style.setProperty('left', x + 'px');
   tip.style.setProperty('top', y + 'px');
+}
+document.addEventListener('mouseover', (e) => {
+  const t = e.target.closest?.('[data-tip]');
+  if (!t) { hideTip(); return; }
+  if (t === tipTarget) {
+    // O texto mudou enquanto a dica estava aberta (ex.: lista de quem reagiu acabou de carregar).
+    if (tip && tip.dataset.for !== t.dataset.tip) showTip(t);
+    return;
+  }
+  // Se uma dica já estava aberta, a próxima aparece na hora (passar o mouse por uma fileira de botões).
+  const immediate = !!t.closest('.rail') || !!tip;
+  hideTip();
+  tipTarget = t;
+  tipTimer = setTimeout(() => { if (tipTarget === t) showTip(t); }, immediate ? 0 : 320);
 });
-document.addEventListener('mousedown', () => { tip?.remove(); tip = null; });
+document.addEventListener('mousedown', hideTip);
+document.addEventListener('scroll', hideTip, true);
+window.addEventListener('blur', hideTip);
 
 // ------------------------------------------------------------------- lightbox de imagem
 export function lightbox(src, name) {
@@ -200,7 +271,7 @@ export function lightbox(src, name) {
 
 // ------------------------------------------------------------------- avatar com bolinha de presença
 export function avatarEl(user, size = 40, { presence = false, cls = '' } = {}) {
-  const wrap = h('div', { class: ['avatar', cls], style: { width: size + 'px', height: size + 'px' } },
+  const wrap = h('div', { class: ['avatar', cls], dataset: { uid: user?.id || 0 }, style: { width: size + 'px', height: size + 'px' } },
     h('img', { src: avatarUrl(user), alt: '', draggable: false, loading: 'lazy' }));
   if (presence) {
     const p = user?.id === S.me?.id ? (S.me.presenceSetting === 'invisible' ? 'offline' : S.me.presenceSetting) : (user?.presence || 'offline');
@@ -215,7 +286,55 @@ export function plusBadge(small = false) {
 }
 
 export function emptyState(title, text, art = 'compass') {
-  return h('div', { class: 'empty' }, h('div', { class: 'empty-art' }, icon(art, 48)), h('h3', { text: title }), h('p', { class: 'muted', text }));
+  return h('div', { class: 'empty' }, h('div', { class: 'empty-art' }, icon(art, 40)), h('h3', { text: title }), h('p', { class: 'muted', text }));
+}
+
+// ------------------------------------------------------------------- carregamento (skeleton)
+const SK_WIDTHS = [[38, 82], [24, 56], [44, 92, 64], [30, 70], [52, 40], [36, 88, 48], [28, 62], [46, 76]];
+/** Mensagens "fantasma" enquanto o histórico carrega. */
+export function skeletonMessages(n = 6) {
+  return h('div', { class: 'sk-list', attrs: { 'aria-label': 'Carregando mensagens', role: 'status' } },
+    Array.from({ length: n }, (_, i) => {
+      const w = SK_WIDTHS[i % SK_WIDTHS.length];
+      return h('div', { class: 'sk-msg' },
+        h('div', { class: 'skeleton sk-avatar' }),
+        h('div', { class: 'sk-lines' }, w.map((pct, j) => h('div', { class: 'skeleton sk-line', style: { width: (j === 0 ? Math.min(pct, 30) : pct) + '%', opacity: j === 0 ? '1' : '.7' } }))));
+    }));
+}
+/** Linhas "fantasma" da lista de membros. */
+export function skeletonMembers(n = 8) {
+  return h('div', { attrs: { 'aria-label': 'Carregando membros', role: 'status' } },
+    h('div', { class: 'skeleton sk-line', style: { width: '40%', margin: '14px 8px 10px', height: '10px' } }),
+    Array.from({ length: n }, (_, i) => h('div', { class: 'sk-member' },
+      h('div', { class: 'skeleton sk-avatar' }),
+      h('div', { class: 'skeleton sk-line', style: { width: (45 + ((i * 17) % 40)) + '%' } }))));
+}
+
+// ------------------------------------------------------------------- telas de configurações no celular
+/**
+ * No celular, as configurações mostram primeiro a lista de seções; tocar numa seção abre o conteúdo
+ * em tela cheia com um botão "voltar". No computador não muda nada (o CSS só age em telas estreitas).
+ */
+export function settingsMobile(overlay, nav, initialTab = null) {
+  const main = overlay.querySelector('.settings-main');
+  if (!main) return;
+  const title = h('span', { class: 'ellipsis' });
+  main.prepend(h('button', {
+    class: 'settings-back', type: 'button', attrs: { 'aria-label': 'Voltar para a lista de seções' },
+    on: { click: () => overlay.classList.remove('show-content') },
+  }, icon('arrowLeft', 20), title));
+  const open = (b) => {
+    title.textContent = b.textContent;
+    overlay.classList.add('show-content');
+    main.scrollTop = 0;
+  };
+  nav.addEventListener('click', (e) => {
+    const b = e.target.closest('.settings-tab');
+    if (b?.dataset.tab) open(b); // "Sair" não tem seção: não abre conteúdo
+  });
+  // Aberto já numa seção específica (ex.: "Editar perfil"): vai direto para o conteúdo.
+  const first = initialTab && nav.querySelector(`.settings-tab[data-tab="${initialTab}"]`);
+  if (first) open(first);
 }
 
 export { clear };

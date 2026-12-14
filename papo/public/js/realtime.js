@@ -7,6 +7,9 @@ import { plainText } from './markdown.js';
 import * as chat from './chat.js';
 import * as voice from './voice.js';
 import * as friends from './friends.js';
+import * as notif from './notifications.js';
+import * as activity from './activity.js';
+import * as appearance from './appearance.js';
 
 let es = null;
 let ready = false;
@@ -45,31 +48,33 @@ export function markReady() {
 
 async function hello({ connId }) {
   setConnId(connId);
-  if (first) { first = false; return; }
+  if (first) { first = false; emit('rt-connected'); return; }
   // Reconectou: recarrega o estado para não perder nada que aconteceu offline.
   ready = false;
   try { await onReconnect(); } finally { markReady(); }
   voice.rejoinAfterReconnect();
+  emit('rt-connected'); // conexão nova: a atividade (Rich Presence) deste aparelho é enviada de novo
 }
 
 function isDm(channelId) { return S.dms.has(channelId); }
 
 function notify(m) {
   if (!m.author || m.author.id === S.me.id || m.type !== 0) return;
+  if (S.me.presenceSetting === 'dnd') return;
+  const mode = notif.getMode();
+  if (mode === 'off') return;
   const dm = isDm(m.channelId);
   const mentioned = m.mentions?.includes(S.me.id);
-  if (!dm && !mentioned) return;
-  if (S.me.presenceSetting === 'dnd') return;
-  if (localStorage.getItem('papo.sounds') !== '0') sounds.mention();
-  if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
-    const f = findChannel(m.channelId);
-    const title = dm ? m.author.displayName : `${nameOf(m.author.id, f?.server?.id)} (#${f?.channel.name} · ${f?.server?.name})`;
-    const body = plainText(m.content, f?.server?.id).slice(0, 180) || (m.attachments?.length ? 'Enviou um anexo' : '');
-    try {
-      const n = new Notification(title, { body, tag: 'msg-' + m.channelId, icon: '/img/logo.svg' });
-      n.onclick = () => { window.focus(); chat.jumpTo(m.channelId, m.id); n.close(); };
-    } catch { /* ignora */ }
-  }
+  if (mode === 'mentions' && !dm && !mentioned) return;
+  const away = document.hidden || !document.hasFocus(); // só avisa pelo sistema quando você não está com o Papo na frente
+  if (localStorage.getItem('papo.sounds') !== '0' && (dm || mentioned || away)) sounds.mention();
+  // Se este aparelho recebe push do servidor, o aviso do sistema já vem de lá (evita aviso repetido).
+  if (!away || notif.hasPush()) return;
+  const f = findChannel(m.channelId);
+  const title = dm ? m.author.displayName : `${nameOf(m.author.id, f?.server?.id)} (#${f?.channel.name} · ${f?.server?.name})`;
+  const body = plainText(m.content, f?.server?.id).slice(0, 180) || (m.attachments?.length ? 'Enviou um anexo' : 'Nova mensagem');
+  notif.show(title, { body, tag: 'msg-' + m.channelId, data: { channelId: m.channelId, messageId: m.id, url: dm ? `/app/@me/${m.channelId}` : `/app/${f?.server?.id}/${m.channelId}` } },
+    () => chat.jumpTo(m.channelId, m.id));
 }
 
 function dispatch({ t, d }) {
@@ -103,12 +108,19 @@ function dispatch({ t, d }) {
       break;
     }
     case 'presence': {
-      if (d.userId === S.me.id) { S.me.presence = d.presence; emit('me'); break; }
+      // A atividade vem junto: some quando a pessoa fica invisível/offline e volta quando ela reaparece.
+      if (d.userId === S.me.id) {
+        S.me.presence = d.presence;
+        if ('activity' in d) S.me.activity = d.activity;
+        emit('me');
+        break;
+      }
       const u = S.users.get(d.userId);
-      if (u) u.presence = d.presence;
+      if (u) { u.presence = d.presence; if ('activity' in d) u.activity = d.activity; }
       emit('people');
       break;
     }
+    case 'activity': activity.onActivityEvent(d); break;
     case 'friend_update': friends.onFriendUpdate(d); break;
     case 'block_update': friends.onBlockUpdate(d); break;
     case 'user_update': {
@@ -125,6 +137,8 @@ function dispatch({ t, d }) {
       const plusChanged = d.plus !== S.me.plus;
       S.me = { ...S.me, ...d };
       putUser(S.me);
+      appearance.onAccountSettings(); // tema, escala… mudados em outro aparelho
+      activity.onAccountSettings();
       if (plusChanged) {
         // Limites (mensagem, upload, qualidade de tela) mudam com o Papo Plus.
         import('./api.js').then(({ GET }) => GET('/api/me')).then((r) => { S.limits = r.limits; emit('me'); }).catch(() => {});

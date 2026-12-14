@@ -63,7 +63,9 @@ try {
   await a.goto(BASE + '/app');
   await a.waitForSelector('[data-testid="tab-all"]', { timeout: 15000 });
   await a.click('[data-testid="tab-all"]');
-  await a.click(`[data-testid="friend-${B.u}"] button:has-text("Bloquear")`);
+  // "Bloquear" fica no menu "⋯" da linha do amigo (junto com "Remover amizade")
+  await a.click(`[data-testid="friend-${B.u}"] [data-testid="friend-more"]`);
+  await a.click('.menu-pop .menu-item:has-text("Bloquear")');
   await a.click('.modal button:has-text("Bloquear")');
   await a.click('[data-testid="tab-blocked"]');
   await a.waitForSelector(`[data-testid="friend-${B.u}"]`, { timeout: 8000 });
