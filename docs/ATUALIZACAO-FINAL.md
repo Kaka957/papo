@@ -132,3 +132,108 @@ migrations anteriores não foram tocadas (checksum preservado).
 - Capas oficiais só para os jogos do catálogo; jogos fora dele mostram o ícone do executável (no app do Windows) ou o do Papo.
 - Música: depende do app de música publicar a sessão de mídia no Windows (Spotify, Media Player, navegadores etc. publicam).
 - A prioridade entre aplicativos segue a ordem da lista (ex.: com VS Code e Blender abertos, aparece "Programando no VS Code").
+
+## 9. Polimento visual e funcional (terceira etapa)
+
+### Tela cheia do compartilhamento de tela nas chamadas
+Causas encontradas (investigadas no navegador e no app do Windows, comparando com a versão publicada):
+- **Destaque pequeno na janela "maximizada"**: o palco antigo reservava espaço demais para a faixa de participantes; a tela
+  compartilhada ficava com ~38% da largura (1920×1017 → 735×413). O palco agora dá a área ao destaque e mantém a proporção real
+  do vídeo (`object-fit: contain`, centralizado, sem esticar nem cortar).
+- **Tela cheia "dentro" da tela cheia quebrava no app do Windows**: com a chamada em tela cheia, abrir um bloco em tela cheia saía
+  primeiro e pedia de novo depois de uma espera — o pedido perdia o "gesto do usuário" e a janela ficava em tela cheia do sistema
+  sem nada em tela cheia dentro. Agora o bloco entra em tela cheia **no mesmo clique** (aninhada); sair volta um nível; Esc sai de tudo
+  e a janela volta ao tamanho de antes (maximizada ou pequena).
+- **Regras CSS forçando `100vw/100vh !important`** no bloco em tela cheia foram retiradas (brigavam com as do navegador).
+- **Modo acoplado baixo**: o destaque ficava minúsculo (225×127); com pouca altura os participantes vão para uma coluna ao lado
+  (414×232 no mesmo espaço).
+- **"Espelho infinito"**: quem compartilha a **tela inteira** via a própria tela dentro da chamada (que está na própria tela).
+  A prévia fica escondida por padrão (com "Mostrar prévia" / "Esconder a prévia"); janela ou aba continuam com prévia.
+- O botão de tela cheia do bloco alterna o ícone e o texto ("Tela cheia" / "Sair da tela cheia").
+
+### Painel do perfil (canto inferior esquerdo)
+Clicar no seu avatar/nome abre um painel com banner, avatar (com moldura) e **balão de status**, nome, selo Plus, @usuário,
+ID da conta (copiar), atividade atual, **Status** (online, ausente, não perturbe, invisível, status personalizado, atividade),
+**Áudio** (microfone, áudio, dispositivos, voz e vídeo) e atalhos **Editar perfil** e **Configurações**. Abre e fecha com
+animação, acompanha mudanças com ele aberto e rola por dentro em janelas baixas e no celular. Os botões de microfone, fone e
+engrenagem da barra continuam.
+
+**Balão de status**: um balão de pensamento à direita do avatar (no painel, no cartão de perfil e no perfil completo), sem cobrir
+a foto; mostra o status personalizado (até 2 linhas; o texto inteiro ao passar o mouse) e a cor do estado; no seu painel,
+clicar nele edita o status.
+
+### Molduras de perfil
+Seção **Molduras** em Configurações → Perfil, com 8 molduras animadas feitas só com CSS/SVG (sem imagens nem emojis):
+- **Gratuitas:** Aurora, Órbita, Sakura.
+- **Papo Plus:** Nebulosa, Fênix, Cristal, Neon, Realeza.
+
+Todos experimentam todas (a prévia não salva nada). Exclusiva sem Plus: o botão vira "Equipar" do Plus e abre a apresentação
+do Plus (sem pagamento inventado: explica que é concedido pela administração e mostra o ID da conta). Com Plus: equipar e remover
+normalmente; a escolha é salva na conta e aparece para todos (lista de membros, conversas, cartões, chamadas), na hora.
+
+**Regras no servidor** (`PATCH /api/me`, campo `avatarFrame`): moldura desconhecida → 400; exclusiva sem Plus ativo → 403. Quando
+o Plus vence ou é retirado, o servidor **deixa de devolver** a moldura exclusiva para todos (a escolha fica guardada e volta se o
+Plus for renovado); um verificador a cada minuto avisa quem está com o app aberto quando um Plus vence sozinho (isso também corrige
+a cor do nome que continuava aparecendo até recarregar). Desempenho: só transformações e opacidade; avatares pequenos (listas e
+conversas) ficam parados e animam ao passar o mouse; "reduzir movimento" desliga as animações.
+
+### Outras correções encontradas pelos testes
+- O painel do perfil não abria (o clique perdia a referência ao botão antes de carregar o painel) — corrigido antes de qualquer
+  publicação; os testes de navegador agora abrem o painel de verdade.
+- Textos "null" soltos no painel e na seção Molduras (item opcional vazio) — corrigidos.
+- A edição de perfil aberta não percebia o Plus vencer/ser retirado — agora acompanha na hora (sem perder o rascunho).
+- O relógio "há quanto tempo" das atividades podia ficar até ~1 s atrasado (mostrava 0:00 com quase 2 s) — agora confere 4x por
+  segundo e só mexe na página quando o texto muda.
+
+### Banco de dados
+Migration nova `008_molduras.sql`: só acrescenta a coluna `users.avatar_frame` (texto, opcional). Não altera nem apaga dados.
+
+### Limitações desta etapa
+- Desempenho medido numa GPU integrada antiga (Intel HD 4600): 60 quadros/s com até 16 molduras animadas ao mesmo tempo; 24
+  ficam no limite (49–60) e 48 caem para ~20–28. No app isso não acontece (só avatares grandes animam — cartão, painel, edição —
+  e as listas ficam paradas até passar o mouse); no uso real medido: 60 quadros/s, sem tarefas longas.
+- O servidor oficial ainda roda a versão anterior (nada foi publicado): as molduras só funcionam depois de publicar o servidor.
+- A tela cheia do sistema no app do Windows foi testada com Esc enviado de verdade à janela; o atalho F11 não faz parte do Papo.
+
+## 10. Armazenamento persistente de avatares e banners — conclusão e compatibilidade com o banco existente
+
+A correção da seção 1 (arquivos dentro do PostgreSQL) foi revisada de ponta a ponta e validada contra um banco **criado pela
+versão publicada** (commit `92662e8`, migrations 001–005, arquivos no disco com `STORAGE=local`), como o do Render hoje.
+
+**Valor de `STORAGE` no Render em produção: `db`.** (Apagar a variável tem o mesmo efeito, mas deixá-la explícita evita dúvida.)
+Não defina `PERSISTENT_DISK` nem `ALLOW_LOCAL_STORAGE` no Render.
+
+### O que foi encontrado e corrigido
+- **Checksum das migrations dependia do fim de linha.** O mesmo commit tem LF no Linux (Render) e CRLF numa cópia do Windows com
+  `core.autocrlf` (o padrão do Git/GitHub Desktop no Windows). O checksum era calculado sobre os bytes do arquivo, então rodar o
+  Papo — ou `npm run admin` — de um clone no Windows contra o banco de produção era **recusado** ("migration … foi ALTERADA"),
+  e o contrário também. Agora o checksum ignora o fim de linha e aceita os dois formatos já gravados; uma alteração de verdade
+  continua sendo recusada. O banco do Render (gravado com LF) não muda nada.
+- **Verificação de imagens perdidas** (roda ao subir e a cada 15 min): no modo `db` virou **uma consulta só**, em vez de uma por
+  imagem (com muitas contas pesaria no banco).
+- **Trava no modo disco (`STORAGE=local` com disco persistente):** se **nenhuma** imagem for encontrada (pasta errada, volume não
+  montado), o servidor só avisa no log e não zera as imagens de ninguém. Antes, um `DATA_DIR` errado apagaria as referências de
+  todos, sem volta.
+- `deploy/backup.sh` ainda tratava "sem `STORAGE`" como disco local; agora o padrão é `db` (os arquivos já entram no `pg_dump`).
+
+### Ajustes em dois testes de navegador (sem afrouxar nada)
+Durante a validação, duas verificações falharam uma vez cada por medirem cedo demais (passavam ao repetir): "minimizar deixa a
+chamada compacta" lia a altura logo após o clique, e o estresse de 16 molduras contava os quadros da primeira pintura das camadas.
+Agora a primeira espera o palco encolher (até 3 s) e a segunda aquece 1 s antes de medir; os limites (260 px; 50 quadros/s em 2 s)
+continuam os mesmos. Três execuções seguidas da segunda: 60 quadros/s.
+
+### O que acontece no primeiro deploy (validado com o código publicado de verdade)
+1. As migrations 006, 007 e 008 são aplicadas sozinhas; as 001–005 são aceitas (checksums conferidos). Contas, servidores,
+   membros, mensagens, Plus, e-mails e **sessões abertas** continuam (ninguém precisa entrar de novo).
+2. Com o `STORAGE=local` antigo ainda configurado, o servidor detecta o Render, usa o banco e escreve no log
+   `STORAGE=local ignorado…`. `GET /api/health` responde `"storage":"db"`.
+3. Avatares/banners/ícones cujo arquivo já não existe voltam ao padrão (sem imagem quebrada) e quem está online vê na hora.
+   Isso inclui **as imagens enviadas ao servidor antigo desde o último reinício dele**: o deploy começa com um disco novo e a
+   versão publicada não tem como entregá-las ao banco. As pessoas precisam enviar de novo, uma única vez.
+4. A partir daí, todo envio vai para o PostgreSQL e sobrevive a reinícios, deploys e ao "dormir" do Render.
+
+### Limites a acompanhar
+- Os arquivos ocupam espaço no PostgreSQL (envio de até 8 MB, 50 MB com Plus). Acompanhe o uso do banco no painel do Render; se
+  os anexos crescerem muito, `STORAGE=s3` (bucket privado) é a saída sem mudar o app.
+- O banco PostgreSQL do plano gratuito do Render tem limite de espaço e prazo de validade definidos pelo Render. Confira no painel
+  se o seu banco é gratuito e quando vence: se o banco for apagado, **tudo** se perde (contas, mensagens e, agora, as imagens).

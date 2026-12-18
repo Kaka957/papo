@@ -11,6 +11,8 @@ import { go } from './nav.js';
 import * as voice from './voice.js';
 import * as notif from './notifications.js';
 import { renderAdminTab } from './admin.js';
+import { avatarWithBubble } from './userPanel.js';
+import { FRAMES, frameInfo } from './frames.js';
 import { friendState, requestFriend, acceptFriend, removeFriend, blockUser, unblockUser } from './friends.js';
 
 // ===================================================================== cartão de perfil
@@ -28,14 +30,13 @@ export function profileCardContent(u, { serverId = null, mutual = null, compact 
   const card = h('div', { class: 'profile-card', attrs: { 'data-testid': 'profile-card' } },
     bannerEl(u, !!u.banner),
     h('div', { class: 'pc-avatar-row' },
-      avatarEl(isMe ? S.me : u, 80, { presence: true, cls: 'pc-avatar' }),
+      avatarWithBubble(isMe ? { ...S.me, ...u } : u, 80, { presence: true, cls: 'pc-avatar', still: false }),
       h('div', { class: 'pc-badges' }, u.plus ? plusBadge() : null)),
     h('div', { class: 'pc-body' },
       h('div', { class: 'pc-name', style: { color: u.plus && u.nameColor ? u.nameColor : null } }, shown),
       h('div', { class: 'pc-username' },
         shown !== u.displayName ? [h('span', { text: u.displayName }), ' · '] : null,
         h('span', { text: '@' + u.username })),
-      u.customStatus ? h('div', { class: 'pc-status', text: u.customStatus }) : null,
       u.activity && (isMe || (u.presence || 'offline') !== 'offline') ? activityCard(u.activity) : null,
       h('div', { class: 'pc-divider' }),
       u.bio ? [h('h4', { text: 'Sobre mim' }), h('p', { class: 'pc-bio', text: u.bio })] : null,
@@ -78,13 +79,12 @@ export async function openFullProfile(userId, serverId = null) {
     append(body, [ // (o append do dom.js ignora null; o nativo escreveria "null")
       bannerEl(u, true),
       h('div', { class: 'fp-top' },
-        avatarEl(isMe ? S.me : u, 104, { presence: true, cls: 'pc-avatar' }),
+        avatarWithBubble(isMe ? { ...S.me, ...u } : u, 104, { presence: true, cls: 'pc-avatar', still: false }),
         actions),
       h('div', { class: 'fp-names' },
         h('h2', { class: 'fp-name', style: { color: u.plus && u.nameColor ? u.nameColor : null } }, shown, u.plus ? plusBadge() : null),
         h('div', { class: 'pc-username' }, shown !== u.displayName ? [h('span', { text: u.displayName }), ' · '] : null, h('span', { text: '@' + u.username }),
           h('span', { class: ['fp-presence', presence] }, h('i'), (PRESENCE_LABEL[presence] || 'Offline')))),
-      u.customStatus ? h('div', { class: 'pc-status', text: u.customStatus }) : null,
       h('div', { class: 'fp-grid' },
         h('div', { class: 'fp-col' },
           u.activity && (isMe || presence !== 'offline') ? [h('h4', { text: 'Atividade' }), activityCard(u.activity)] : null,
@@ -153,41 +153,7 @@ export async function openProfileCard(userId, anchor, serverId = null, placement
   } catch { /* mantém o que já temos */ }
 }
 
-// ===================================================================== menu de status
-export function openPresenceMenu(anchor) {
-  const opts = [
-    ['online', 'Online', null],
-    ['idle', 'Ausente', null],
-    ['dnd', 'Não perturbe', 'Você não receberá notificações na área de trabalho.'],
-    ['invisible', 'Invisível', 'Você aparecerá offline, mas terá acesso a tudo.'],
-  ];
-  let p;
-  const set = async (presence) => {
-    p.close();
-    try { const { user } = await PATCH('/api/me', { presence }); setMe(user); } catch (e) { toastError(e); }
-  };
-  const box = h('div', { class: 'menu presence-menu', attrs: { role: 'menu' } },
-    opts.map(([key, label, desc]) => h('button', { class: ['menu-item', 'presence-item', S.me.presenceSetting === key && 'current'], type: 'button', attrs: { role: 'menuitem', 'data-testid': 'presence-' + key }, on: { click: () => set(key) } },
-      h('span', { class: ['presence', 'static', key === 'invisible' ? 'offline' : key] }),
-      h('span', { class: 'pi-text' }, h('span', { text: label }), desc ? h('span', { class: 'pi-desc', text: desc }) : null))),
-    h('div', { class: 'menu-sep' }),
-    h('button', { class: 'menu-item', type: 'button', on: { click: async () => {
-      p.close();
-      const v = await promptDialog({ title: 'Definir status personalizado', label: 'O que está acontecendo?', value: S.me.customStatus, maxLength: 128, help: 'Aparece abaixo do seu nome para todos.' });
-      if (v == null) return;
-      try { const { user } = await PATCH('/api/me', { customStatus: v }); setMe(user); } catch (e) { toastError(e); }
-    } } }, h('span', { text: S.me.customStatus ? 'Editar status personalizado' : 'Definir status personalizado' }), icon('smile', 16)),
-    S.me.customStatus ? h('button', { class: 'menu-item', type: 'button', on: { click: async () => { p.close(); try { const { user } = await PATCH('/api/me', { customStatus: '' }); setMe(user); } catch (e) { toastError(e); } } } }, h('span', { text: 'Limpar status' })) : null,
-    h('div', { class: 'menu-sep' }),
-    h('button', { class: 'menu-item', type: 'button', attrs: { 'data-testid': 'set-activity' }, on: { click: () => { p.close(); openActivityDialog(); } } },
-      h('span', { text: getManual() ? 'Editar atividade' : 'Definir atividade' }), icon('gamepad', 16)),
-    getManual() ? h('button', { class: 'menu-item', type: 'button', on: { click: () => { p.close(); setManual(null); toast('Atividade removida.'); } } }, h('span', { text: 'Limpar atividade' })) : null,
-    h('div', { class: 'menu-sep' }),
-    h('button', { class: 'menu-item', type: 'button', on: { click: () => { p.close(); openUserSettings('perfil'); } } }, h('span', { text: 'Editar perfil' }), icon('edit', 16)),
-  );
-  p = popout(anchor, box, { placement: 'top', cls: 'menu-pop' });
-}
-
+// ===================================================================== status (agora no painel do usuário: userPanel.js)
 export function setMe(user) {
   S.me = { ...S.me, ...user };
   putUser(S.me);
@@ -428,16 +394,82 @@ function deleteAccount() {
 
 // --------------------------------------------------------------------- Perfil
 function renderProfileTab(root) {
-  const me = S.me;
+  let me = S.me;
   const draft = {};
+  // O perfil pode mudar com a aba aberta (ex.: o Plus venceu ou foi retirado pela administração): acompanha.
+  // Sem rascunho e com o Plus diferente, redesenha tudo (cor do nome, dicas, molduras); com rascunho, só a prévia
+  // e as molduras, para não perder o que a pessoa está editando. Um marcador por desenho evita ouvintes repetidos.
+  const token = {};
+  root._profileTab = token;
+  const offMe = on('me', () => {
+    if (!root.isConnected || root._profileTab !== token) { offMe(); return; }
+    const before = me;
+    me = S.me;
+    if (before.plus !== me.plus && !Object.keys(draft).length) { offMe(); clear(root); renderProfileTab(root); } else refresh();
+  });
   const preview = h('div', { class: 'profile-preview' });
+  let trying; // moldura em prévia ("experimentar"): só muda a prévia, não é salva
   const refresh = () => {
     clear(preview);
     const u = { ...me, ...draft };
     if ('avatar' in draft) u.avatar = draft.avatar;
     if ('banner' in draft) u.banner = draft.banner;
-    preview.append(h('h4', { text: 'Prévia' }), profileCardContent(u, { compact: true }));
+    u.avatarFrame = trying !== undefined ? trying : 'avatarFrame' in draft ? draft.avatarFrame : me.avatarFrame;
+    preview.append(h('h4', { text: trying !== undefined && trying !== equippedFrame() ? 'Prévia (experimentando)' : 'Prévia' }), profileCardContent(u, { compact: true }));
+    paintFrames();
   };
+
+  // ---- Molduras: todos veem e experimentam as 8; as exclusivas só são equipadas com o Plus (conferido no servidor).
+  const framesBox = h('div', { class: 'frames-picker', attrs: { 'data-testid': 'frames-section' } });
+  const equippedFrame = () => ('avatarFrame' in draft ? draft.avatarFrame : me.rawAvatarFrame) || null;
+  const setFrame = (id) => {
+    if ((id || null) === (me.rawAvatarFrame || null)) delete draft.avatarFrame; else draft.avatarFrame = id || null;
+    trying = undefined;
+    dirty();
+  };
+  function paintFrames() {
+    clear(framesBox);
+    const equipped = equippedFrame();
+    const cur = trying !== undefined ? trying : equipped;
+    const saved = me.rawAvatarFrame ? frameInfo(me.rawAvatarFrame) : null;
+    const card = (f) => {
+      const id = f ? f.id : null;
+      return h('button', {
+        class: ['frame-card', cur === id && 'selected', f?.plus && 'plus', equipped === id && 'equipped'], type: 'button',
+        attrs: { role: 'option', 'aria-selected': String(cur === id), 'data-testid': 'frame-' + (id || 'none'), 'aria-label': (f ? f.name : 'Sem moldura') + (f?.plus ? ' (Papo Plus)' : '') + (equipped === id ? ' — em uso' : '') },
+        on: { click: () => { trying = id; refresh(); } },
+      },
+      avatarEl(me, 52, { frame: id, still: cur !== id }),
+      h('span', { class: 'fc-name', text: f ? f.name : 'Nenhuma' }),
+      f?.plus ? h('span', { class: 'fc-tag plus' }, icon('star', 11), 'Plus') : h('span', { class: 'fc-tag', text: f ? 'Grátis' : '—' }),
+      equipped === id ? h('span', { class: 'fc-on', attrs: { 'aria-hidden': 'true' } }, icon('check', 12)) : null);
+    };
+    const f = cur ? frameInfo(cur) : null;
+    const locked = !!f?.plus && !me.plus;
+    const btn = (label, kind, fn, tid, ic) => h('button', { class: ['btn', kind, 'small'], type: 'button', attrs: { 'data-testid': tid }, on: { click: fn } }, ic ? icon(ic, 15) : null, label);
+    const action = !f
+      ? (equipped ? btn('Ficar sem moldura', 'secondary', () => setFrame(null), 'frame-remove') : h('span', { class: 'muted small', text: 'Seu avatar está sem moldura.' }))
+      : locked ? btn(' Equipar', 'plus-cta', () => openPlusShowcase(f.id), 'frame-equip', 'star')
+        : equipped === f.id ? btn('Remover moldura', 'secondary', () => setFrame(null), 'frame-remove')
+          : btn('Equipar', 'primary', () => setFrame(f.id), 'frame-equip');
+    // (append nativo do DOM escreveria "null": os opcionais são filtrados)
+    framesBox.append(...[
+      h('div', { class: 'frames-head' },
+        h('span', { class: 'label', text: 'Molduras' }),
+        h('span', { class: 'muted small', text: '3 gratuitas e 5 exclusivas do Papo Plus. Clique em uma para experimentar: a prévia mostra como fica, sem salvar.' })),
+      saved?.plus && !me.plus ? h('div', { class: 'info-box warn small', attrs: { 'data-testid': 'frame-paused' } },
+        `Sua moldura ${saved.name} está pausada porque o Papo Plus não está ativo: ninguém a vê agora. Ela volta se o Plus for renovado — ou escolha uma gratuita.`) : null,
+      h('div', { class: 'frames-grid', attrs: { role: 'listbox', 'aria-label': 'Molduras' } }, card(null), FRAMES.map(card)),
+      h('div', { class: ['frame-detail', locked && 'locked'], attrs: { 'data-testid': 'frame-detail' } },
+        avatarEl(me, 64, { frame: cur, still: false, cls: 'fd-avatar' }),
+        h('div', { class: 'fd-text' },
+          h('strong', { text: f ? f.name : 'Sem moldura' }),
+          f?.plus ? h('span', { class: 'fc-tag plus' }, icon('star', 11), 'Papo Plus') : null,
+          h('p', { class: 'muted small', text: f ? f.text : 'Seu avatar aparece sem enfeites.' }),
+          locked ? h('p', { class: 'small plus-note', text: 'Exclusiva do Papo Plus: você pode ver a prévia à vontade, mas só quem tem o Plus ativo pode equipar.' }) : null),
+        action),
+    ].filter(Boolean));
+  }
   const saveBar = h('div', { class: 'save-bar hidden' },
     h('span', { text: 'Cuidado — você tem alterações não salvas!' }),
     h('button', { class: 'link', type: 'button', text: 'Redefinir', on: { click: () => { clear(root); renderProfileTab(root); } } }),
@@ -528,7 +560,8 @@ function renderProfileTab(root) {
         textField('bio', 'Sobre mim', me.bio, 190, { multiline: true, help: 'Pode usar formatação simples. Aparece no seu cartão de perfil.' }),
         textField('customStatus', 'Status personalizado', me.customStatus, 128),
         colorField('accentColor', 'Cor de destaque', me.accentColor, { help: 'Usada no topo do seu cartão quando não há banner.' }),
-        colorField('nameColor', 'Cor do nome', me.rawNameColor, { locked: !me.plus, help: 'Como seu nome aparece nas conversas.' })),
+        colorField('nameColor', 'Cor do nome', me.rawNameColor, { locked: !me.plus, help: 'Como seu nome aparece nas conversas.' }),
+        framesBox),
       preview)),
   saveBar);
   refresh();
@@ -695,7 +728,7 @@ async function openAddGame() {
 
 // --------------------------------------------------------------------- Papo Plus
 // Tudo aqui vem do servidor (GET /api/me/plus): estado, prazo, benefícios com os limites reais e o histórico.
-const PERK_ICONS = { badge: 'star', nameColor: 'palette', emojis: 'smile', messages: 'message', uploads: 'upload', animated: 'image', screen: 'screen' };
+const PERK_ICONS = { badge: 'star', nameColor: 'palette', frames: 'sparkle', emojis: 'smile', messages: 'message', uploads: 'upload', animated: 'image', screen: 'screen' };
 function renderPlusTab(root) {
   const box = h('div', { attrs: { 'data-testid': 'plus-page' } }, h('p', { class: 'muted', text: 'Carregando…' }));
   root.append(box);
@@ -733,6 +766,39 @@ function drawPlus(box, { status: p, perks, limits, history }) {
       g.action === 'revoke' ? null : h('span', { text: ` — até ${g.until >= 253402300799000 ? 'sem data de término' : fmtLongDate(g.until)}` }),
       h('span', { class: 'muted small', text: ' · ' + fmtLongDate(g.createdAt) })))) : null));
 }
+/** Apresentação do Plus ao tentar equipar uma moldura exclusiva (sem pagamento: explica como conseguir). */
+export function openPlusShowcase(focusId) {
+  const plusFrames = FRAMES.filter((f) => f.plus);
+  let cur = frameInfo(focusId)?.plus ? focusId : plusFrames[0].id;
+  const stage = h('div', { class: 'ps-stage' });
+  const picks = h('div', { class: 'ps-picks', attrs: { role: 'radiogroup', 'aria-label': 'Molduras exclusivas' } });
+  const paint = () => {
+    const f = frameInfo(cur);
+    clear(stage).append(avatarEl(S.me, 120, { frame: cur, still: false }),
+      h('div', { class: 'ps-frame-name', text: f.name }), h('p', { class: 'ps-frame-text', text: f.text }));
+    clear(picks).append(...plusFrames.map((x) => h('button', {
+      class: ['ps-pick', x.id === cur && 'on'], type: 'button',
+      attrs: { role: 'radio', 'aria-checked': String(x.id === cur), 'aria-label': x.name, 'data-tip': x.name, 'data-testid': 'ps-pick-' + x.id },
+      on: { click: () => { cur = x.id; paint(); } },
+    }, avatarEl(S.me, 40, { frame: x.id }))));
+  };
+  paint();
+  const body = h('div', { class: 'plus-showcase', attrs: { 'data-testid': 'plus-showcase' } },
+    h('div', { class: 'ps-badge' }, icon('star', 14), 'Papo Plus'),
+    h('h2', { class: 'ps-title', text: 'Molduras exclusivas do Papo Plus' }),
+    h('p', { class: 'ps-lead', text: 'Cinco molduras animadas que todo mundo vê: no seu perfil, nas conversas e na lista de membros.' }),
+    stage, picks,
+    h('ul', { class: 'ps-perks' }, ['Molduras exclusivas', 'Cor do nome', 'Avatar e banner animados', 'Tela em Full HD a 60 fps', 'Mensagens e arquivos maiores', 'Emojis exclusivos']
+      .map((t) => h('li', {}, icon('check', 14), t))),
+    h('div', { class: 'info-box small' },
+      'O Papo Plus é concedido pela administração do Papo — ainda não existe pagamento dentro do aplicativo. Para pedir, informe o seu ID de conta: ',
+      h('strong', { text: String(S.me.id) }), '.'));
+  modal({
+    cls: 'plus-showcase-modal', body,
+    actions: [{ label: 'Agora não' }, { label: 'Conhecer o Papo Plus', kind: 'primary', onClick: () => { openUserSettings('plus'); } }],
+  });
+}
+
 function limitCard(label, value) { return h('div', { class: 'plus-limit' }, h('span', { class: 'muted small', text: label }), h('strong', { text: value })); }
 
 // --------------------------------------------------------------------- Voz e vídeo

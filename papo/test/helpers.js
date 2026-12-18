@@ -19,6 +19,33 @@ async function freePort() {
   });
 }
 
+/**
+ * Só o PostgreSQL nativo embutido, sem o servidor (para testes que sobem o Papo como processo separado).
+ * Devolve { url, stop } ou null se o PostgreSQL nativo não estiver disponível nesta máquina.
+ */
+export async function startPostgres() {
+  let ep;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papo-pg-'));
+  try {
+    const { default: EmbeddedPostgres } = await import('embedded-postgres');
+    const port = await freePort();
+    const pw = crypto.randomBytes(8).toString('hex');
+    ep = new EmbeddedPostgres({ databaseDir: path.join(dir, 'pg'), user: 'papo', password: pw, port, persistent: false, initdbFlags: ['--encoding=UTF8', '--locale=C'], onLog: () => {}, onError: () => {} });
+    await ep.initialise();
+    await ep.start();
+    await ep.createDatabase('papo_test');
+    return {
+      url: `postgres://papo:${pw}@127.0.0.1:${port}/papo_test`,
+      stop: async () => { await ep.stop().catch(() => {}); fs.rmSync(dir, { recursive: true, force: true }); },
+    };
+  } catch (e) {
+    await ep?.stop().catch(() => {});
+    fs.rmSync(dir, { recursive: true, force: true });
+    console.error('[testes] PostgreSQL nativo indisponível:', e.message);
+    return null;
+  }
+}
+
 /** Prepara o ambiente (variáveis) ANTES de importar o servidor. */
 async function prepareEnv(extraEnv = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'papo-test-'));

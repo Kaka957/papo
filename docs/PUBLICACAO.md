@@ -113,14 +113,16 @@ Variáveis a conferir no painel do Render (Environment) **antes do próximo depl
 
 | Variável | Valor |
 |---|---|
-| `STORAGE` | `db` (ou apague a variável) |
+| `STORAGE` | **`db`** (não use `local` no Render; não defina `PERSISTENT_DISK` nem `ALLOW_LOCAL_STORAGE`) |
 | `OWNER_USER_ID` | **o ID da sua conta** (Configurações → Minha conta → ID da conta): sua conta vira a proprietária |
 | `ADMIN_USER_IDS` | opcional: IDs de outros administradores (o proprietário também pode nomeá-los pelo painel) |
 | `ACTIVITY_ART` | opcional: `off` desliga as capas de jogos do Rich Presence (padrão: ligado) |
 | `TURN_URLS` + `TURN_USERNAME`/`TURN_PASSWORD` (ou `TURN_SECRET`) | opcional: um serviço TURN, para chamadas atrás de NAT restrito |
 
-A migration `007_moderacao.sql` (proprietário, banimentos, histórico administrativo, sinais de aparelho/IP) roda sozinha
-na subida; não apaga nem altera dados existentes. `GET /api/health` mostra `storage` (deve ser `db`). O tamanho do banco cresce com os arquivos: acompanhe o limite do seu plano de
+As migrations `007_moderacao.sql` (proprietário, banimentos, histórico administrativo, sinais de aparelho/IP) e
+`008_molduras.sql` (coluna `users.avatar_frame`, das molduras de perfil) rodam sozinhas na subida; não apaga nem altera dados existentes. `GET /api/health` mostra `storage` (deve ser `db`). No primeiro deploy, imagens enviadas ao servidor antigo desde o último
+reinício dele voltam ao padrão (o disco novo não as tem) e precisam ser enviadas de novo uma vez; detalhes em
+[ATUALIZACAO-FINAL.md](ATUALIZACAO-FINAL.md#10-armazenamento-persistente-de-avatares-e-banners--conclusão-e-compatibilidade-com-o-banco-existente). O tamanho do banco cresce com os arquivos: acompanhe o limite do seu plano de
 PostgreSQL; com muitos anexos grandes, prefira `STORAGE=s3`.
 
 ## 6. Migrar dados de um Papo antigo (SQLite) para o servidor central

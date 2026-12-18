@@ -15,6 +15,7 @@ import { emitToUsers, closeUser } from '../realtime.js';
 import { broadcastUser, broadcastPresence, emitServer } from '../events.js';
 import { receiveToTemp, finalizeUpload, safeFileName, removeFile } from '../uploads.js';
 import { PLUS_EMOJIS } from '../plusEmoji.js';
+import { frameInfo } from '../frames.js';
 import { mailEnabled, sendMail, mailTemplate } from '../mailer.js';
 import * as voice from '../voice.js';
 import { plusStatus, plusPerks, plusHistory } from '../plus.js';
@@ -274,6 +275,14 @@ export default function register(r) {
       if (c && !plus) fail(403, 'Cor de nome é um benefício do Papo Plus.');
       set('name_color', c);
     }
+    if ('avatarFrame' in b) {
+      // Moldura: null/'' tira. As exclusivas só com o Plus ativo (conferido aqui, não só escondido na interface).
+      const id = b.avatarFrame == null || b.avatarFrame === '' ? null : String(b.avatarFrame);
+      const f = id === null ? null : frameInfo(id);
+      if (id !== null && !f) fail(400, 'Moldura inválida.');
+      if (f?.plus && !plus) fail(403, `A moldura ${f.name} é exclusiva do Papo Plus.`);
+      set('avatar_frame', id);
+    }
     let presenceChanged = false;
     if ('presence' in b) {
       if (!['online', 'idle', 'dnd', 'invisible'].includes(b.presence)) fail(400, 'Status inválido.');
@@ -388,7 +397,7 @@ export default function register(r) {
       conta: {
         id: u.id, usuario: u.username, nomeExibicao: u.display_name, bio: u.bio, statusPersonalizado: u.custom_status,
         email: u.email, emailConfirmado: !!u.email_verified_at,
-        corDestaque: u.accent_color, corNome: u.name_color, presenca: u.presence,
+        corDestaque: u.accent_color, corNome: u.name_color, moldura: u.avatar_frame || null, presenca: u.presence,
         criadaEm: new Date(u.created_at).toISOString(),
         termosAceitos: { versao: u.terms_version, em: new Date(u.terms_accepted_at).toISOString() },
         declarouMaioridadeEm: new Date(u.adult_confirmed_at).toISOString(),

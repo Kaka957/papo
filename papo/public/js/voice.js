@@ -565,6 +565,10 @@ export async function toggleScreen() {
   try { await track.applyConstraints({ width: { max: L.width }, height: { max: L.height }, frameRate: { max: L.fps } }); } catch { /* ignora */ }
   track.addEventListener('ended', () => stopScreen()); // "Parar de compartilhar" do sistema ou janela fechada
   session.screen = stream;
+  // Tela inteira: a própria prévia, vista na mesma tela, vira um "espelho infinito" (a captura mostra a prévia, que mostra
+  // a captura…). Nesse caso a prévia começa escondida; janela/aba aparecem normalmente.
+  session.screenSurface = screenSurface(track);
+  ownPreview = session.screenSurface !== 'monitor';
   for (const p of session.peers.values()) p.senders.screen = p.pc.addTrack(track, stream);
   for (const p of session.peers.values()) setTimeout(() => applySenderLimits(p), 1500);
   pushState();
@@ -572,11 +576,23 @@ export async function toggleScreen() {
   toast(`Compartilhando a tela em até ${L.height}p a ${L.fps} qps${S.me.plus ? ' (Papo Plus)' : ''}.`);
 }
 
+/** Tipo do que está sendo compartilhado: 'monitor' (tela inteira), 'window', 'browser' ou '' (desconhecido).
+ * O app do Windows (Electron) nem sempre preenche displaySurface; lá o rótulo da faixa é o id da fonte ("screen:…"). */
+export function screenSurface(track) {
+  const s = track?.getSettings?.().displaySurface;
+  if (s) return s;
+  const label = String(track?.label || '');
+  if (/^screen:/i.test(label)) return 'monitor';
+  if (/^window:/i.test(label)) return 'window';
+  return '';
+}
+
 function stopScreen() {
   if (!session?.screen) return;
   for (const p of session.peers.values()) { if (p.senders.screen) { try { p.pc.removeTrack(p.senders.screen); } catch { /* ignora */ } p.senders.screen = null; } }
   session.screen.getTracks().forEach((t) => t.stop());
   session.screen = null;
+  session.screenSurface = '';
   pushState();
   renderAll();
 }
@@ -771,11 +787,33 @@ function videoFor(key, stream, mirror) {
 // Destaque: o bloco que a pessoa fixou; sem isso, a tela compartilhada mais recente (a menos que escolha "grade").
 let pinned = null;
 let gridOnly = false;
+let ownPreview = true; // mostrar a prévia da própria tela compartilhada (escondida por padrão quando é a tela inteira)
 function togglePin(key) { pinned = pinned === key ? null : key; if (pinned) gridOnly = false; renderCallStage(); }
-function toggleFullscreen(el) {
-  if (document.fullscreenElement === el) document.exitFullscreen().catch(() => {});
-  else if (document.fullscreenElement) document.exitFullscreen().then(() => el.requestFullscreen?.()).catch(() => {});
-  else el.requestFullscreen?.().catch((e) => toast('Não foi possível entrar em tela cheia: ' + e.message, 'error'));
+function setOwnPreview(on) { ownPreview = on; renderCallStage(); }
+/**
+ * Tela cheia de um bloco ou da chamada inteira.
+ * Com a chamada já em tela cheia, o bloco entra POR CIMA dela (tela cheia aninhada), ainda dentro do clique: sair do
+ * bloco volta para a chamada em tela cheia. Antes saía da tela cheia e pedia de novo depois — no app do Windows o
+ * segundo pedido chegava sem o clique e era recusado, deixando a janela em tela cheia com a chamada em tamanho normal.
+ */
+export function toggleFullscreen(el) {
+  const cur = document.fullscreenElement;
+  if (cur === el) { document.exitFullscreen().catch(() => {}); return; }
+  if (cur && !cur.contains(el)) {
+    // Outro elemento que não contém este (não acontece pela interface, que fica coberta): sai e tenta entrar.
+    document.exitFullscreen().then(() => el.requestFullscreen?.()).catch(() => {});
+    return;
+  }
+  el.requestFullscreen?.().catch((e) => toast('Não foi possível entrar em tela cheia: ' + e.message, 'error'));
+}
+/** O botão de tela cheia de cada bloco mostra "Sair da tela cheia" quando é ele que está em tela cheia. */
+function syncTileFsButtons() {
+  for (const b of stageEl?.querySelectorAll('.tile-tool.fs-tool') || []) {
+    const on = b.closest('.tile') === document.fullscreenElement;
+    const label = on ? 'Sair da tela cheia' : 'Tela cheia';
+    b.setAttribute('aria-label', label); b.dataset.tip = label;
+    b.classList.toggle('on', on);
+  }
 }
 
 /** Blocos da chamada: câmera (ou avatar) de cada pessoa + uma tela por quem compartilha. */
@@ -789,7 +827,7 @@ function computeTiles() {
     const live = isMe ? { ...st, muted: prefs.muted || !session.mic, deafened: prefs.deafened } : st;
     const screen = isMe ? session.screen : st.screen ? streamFor(st.userId, st.screenStream) : null;
     const cam = isMe ? session.cam : st.video ? streamFor(st.userId, st.camStream) : null;
-    if (screen || (!isMe && st.screen)) tiles.push({ key: st.userId + ':screen', st: live, stream: screen, kind: 'screen', waiting: !screen });
+    if (screen || (!isMe && st.screen)) tiles.push({ key: st.userId + ':screen', st: live, stream: screen, kind: 'screen', waiting: !screen, hidden: isMe && !!screen && !ownPreview });
     tiles.push({ key: st.userId + ':cam', st: live, stream: cam, kind: 'cam', mirror: isMe });
   }
   if (f?.dm?.recipient && !states.some((s) => s.userId === f.dm.recipient.id)) {
@@ -842,11 +880,18 @@ export function renderCallStage() {
   const { f, states, tiles } = computeTiles();
   if (pinned && !tiles.some((t) => t.key === pinned)) pinned = null;
   const screens = tiles.filter((t) => t.kind === 'screen');
-  const focusKey = pinned || (!gridOnly && screens.length ? screens[screens.length - 1].key : null);
+  // Destaque automático: a tela mais recente de OUTRA pessoa (ou a sua, se a prévia estiver visível).
+  const shown = screens.filter((t) => !t.hidden);
+  const focusKey = pinned || (!gridOnly && shown.length ? shown[shown.length - 1].key : null);
   const focus = !mini && tiles.length > 1 && focusKey ? tiles.find((t) => t.key === focusKey) : null;
   stageEl.classList.toggle('focus', !!focus);
 
   const used = new Set();
+  const fsTool = (tile) => {
+    const b = h('button', { class: 'icon-btn tile-tool fs-tool', type: 'button', attrs: { 'aria-label': 'Tela cheia', 'data-tip': 'Tela cheia' }, on: { click: (e) => { e.stopPropagation(); toggleFullscreen(tile); } } },
+      icon('expand', 16, 'fs-enter'), icon('shrink', 16, 'fs-exit'));
+    return b;
+  };
   const tileEl = (t, big = false) => {
     const uid = t.st.userId;
     const isMe = uid === S.me.id;
@@ -864,7 +909,14 @@ export function renderCallStage() {
       style: u?.accentColor && !t.stream ? { '--tile-accent': u.accentColor } : null,
       attrs: { tabindex: '0', role: 'button', 'aria-pressed': String(isPinned), 'data-testid': 'tile-' + t.key, 'aria-label': label + (isPinned ? ' (em destaque; Enter para tirar)' : ' (Enter para destacar)') },
     });
-    if (t.stream) { tile.append(videoFor(t.key, t.stream, t.mirror)); used.add(t.key); }
+    if (t.hidden) {
+      tile.classList.add('preview-off');
+      tile.append(h('div', { class: 'tile-center' },
+        icon('screen', mini ? 22 : 36, 'tile-screen-icon'),
+        mini ? null : h('span', { class: 'tile-calling', text: 'Você está compartilhando a tela inteira' }),
+        mini || !big ? null : h('span', { class: 'tile-note', text: 'A prévia fica escondida para não virar um espelho infinito da sua própria tela. Quem assiste vê normalmente.' }),
+        mini ? null : h('button', { class: 'btn secondary small', type: 'button', attrs: { 'data-testid': 'show-own-preview' }, on: { click: (e) => { e.stopPropagation(); setOwnPreview(true); } } }, icon('eye', 16), ' Mostrar prévia')));
+    } else if (t.stream) { tile.append(videoFor(t.key, t.stream, t.mirror)); used.add(t.key); }
     else {
       tile.append(h('div', { class: 'tile-center' },
         t.kind === 'screen' ? icon('screen', mini ? 22 : 36, 'tile-screen-icon') : avatarEl(u, mini ? 36 : big ? 112 : 80, { cls: 'tile-avatar' }),
@@ -883,21 +935,23 @@ export function renderCallStage() {
     if (!t.placeholder && !mini) {
       tile.append(h('div', { class: 'tile-tools' },
         iconBtn('pin', isPinned ? 'Tirar do destaque' : 'Destacar', (e) => { e.stopPropagation(); togglePin(t.key); }, { size: 16, active: isPinned, cls: 'tile-tool' }),
-        t.stream ? iconBtn('expand', 'Tela cheia', (e) => { e.stopPropagation(); toggleFullscreen(tile); }, { size: 16, cls: 'tile-tool' }) : null,
+        t.stream && !t.hidden ? fsTool(tile) : null,
+        isMe && t.kind === 'screen' && t.stream && !t.hidden && session.screenSurface === 'monitor' ? iconBtn('eyeOff', 'Esconder a prévia', (e) => { e.stopPropagation(); setOwnPreview(false); }, { size: 16, cls: 'tile-tool' }) : null,
         remote && t.kind === 'cam' ? iconBtn('headphones', 'Volume de ' + name, (e) => { e.stopPropagation(); openVolumeMenu(uid, e.currentTarget); }, { size: 16, cls: 'tile-tool' }) : null));
     }
     if (!t.placeholder) {
       tile.addEventListener('click', (e) => { if (!e.target.closest('.tile-tools')) { if (mini) setStageMode(lastBigMode); else togglePin(t.key); } });
-      tile.addEventListener('dblclick', () => { if (t.stream) toggleFullscreen(tile); });
+      tile.addEventListener('dblclick', () => { if (t.stream && !t.hidden) toggleFullscreen(tile); });
       tile.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); togglePin(t.key); }
-        if ((e.key === 'f' || e.key === 'F') && t.stream) toggleFullscreen(tile);
+        if ((e.key === 'f' || e.key === 'F') && t.stream && !t.hidden) toggleFullscreen(tile);
       });
       tile.addEventListener('contextmenu', (e) => {
         e.preventDefault();
         contextMenu(e.clientX, e.clientY, [
           { label: isPinned ? 'Tirar do destaque' : 'Destacar', icon: 'pin', onClick: () => togglePin(t.key) },
-          t.stream && { label: 'Tela cheia', icon: 'expand', onClick: () => toggleFullscreen(tile) },
+          t.stream && !t.hidden && { label: 'Tela cheia', icon: 'expand', onClick: () => toggleFullscreen(tile) },
+          isMe && t.kind === 'screen' && t.stream && { label: t.hidden ? 'Mostrar a prévia' : 'Esconder a prévia', icon: t.hidden ? 'eye' : 'eyeOff', onClick: () => setOwnPreview(!!t.hidden) },
           remote && t.kind === 'cam' && 'sep',
           remote && t.kind === 'cam' && { label: 'Volume…', icon: 'headphones', onClick: () => openVolumeMenu(uid, { x: e.clientX, y: e.clientY }) },
           remote && t.kind === 'cam' && { label: userMutedLocally(uid) ? 'Reativar som para mim' : 'Silenciar para mim', checked: userMutedLocally(uid), onClick: () => setUserMutedLocally(uid, !userMutedLocally(uid)) },
@@ -936,7 +990,7 @@ export function renderCallStage() {
     session.screen ? h('span', { class: 'stage-sharing' }, h('span', { class: 'live-dot' }), h('span', { text: 'Você está compartilhando' }),
       h('button', { class: 'btn danger small', type: 'button', text: 'Parar', attrs: { 'data-testid': 'stop-screen' }, on: { click: stopScreen } })) : null,
     h('span', { class: 'spacer' }),
-    !mini && tiles.length > 1 && (screens.length || pinned) ? iconBtn(focus ? 'users' : 'pin', focus ? 'Ver todos em grade' : 'Voltar ao destaque', () => { if (focus) { pinned = null; gridOnly = true; } else gridOnly = false; renderCallStage(); }, { size: 16, cls: 'stage-layout-btn' }) : null,
+    !mini && tiles.length > 1 && (shown.length || pinned) ? iconBtn(focus ? 'users' : 'pin', focus ? 'Ver todos em grade' : 'Voltar ao destaque', () => { if (focus) { pinned = null; gridOnly = true; } else gridOnly = false; renderCallStage(); }, { size: 16, cls: 'stage-layout-btn' }) : null,
     !mini && f?.server && !stageFs ? iconBtn(viewMode === 'full' ? 'message' : 'speaker', viewMode === 'full' ? 'Mostrar a conversa' : 'Chamada em destaque', () => setStageMode(viewMode === 'full' ? 'docked' : 'full'), { size: 16, cls: 'stage-mode-btn' }) : null,
     !mini ? iconBtn(stageFs ? 'shrink' : 'expand', stageFs ? 'Sair da tela cheia' : 'Chamada em tela cheia', () => toggleFullscreen(stageEl), { size: 16, cls: 'stage-fs-btn' }) : null,
     !stageFs ? iconBtn(mini ? 'expand' : 'minimize', mini ? 'Expandir chamada' : 'Minimizar chamada', () => setStageMode(mini ? lastBigMode : 'mini'), { size: 16, cls: 'stage-min-btn' }) : null,
@@ -960,7 +1014,7 @@ export function renderCallStage() {
   applyDockHeight();
   scheduleLayout();
 }
-document.addEventListener('fullscreenchange', () => { if (session || stageDirty) renderCallStage(); });
+document.addEventListener('fullscreenchange', () => { if (session || stageDirty) renderCallStage(); syncTileFsButtons(); scheduleLayout(); });
 
 /** Só a linha de estado (evita recriar o palco inteiro a cada mudança de ICE). */
 function renderStageStatus() {
@@ -1007,6 +1061,10 @@ function layout() {
     grid.style.setProperty('--tile-w', w + 'px');
     grid.style.setProperty('--tile-h', Math.round(mini ? fit.h : w * 9 / 16) + 'px');
   }
+  // Pouca altura e largura sobrando (chamada acoplada, janela baixa): os outros participantes vão para uma coluna ao
+  // lado e o destaque fica com a altura toda (embaixo, a faixa deixava a tela compartilhada minúscula).
+  const focusEl = body.querySelector('.stage-focus');
+  if (focusEl) focusEl.classList.toggle('side', !mini && !!focusEl.querySelector('.stage-strip') && body.clientHeight < 420 && body.clientWidth > 640);
   const spot = body.querySelector('.stage-spotlight');
   if (spot) {
     const tile = spot.firstElementChild;

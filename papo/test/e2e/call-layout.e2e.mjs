@@ -57,6 +57,23 @@ const junk = (page) => page.evaluate(() => {
   return roots.map((r) => r.innerText).join(' ').match(/\b(null|undefined|NaN)\b/g) || [];
 });
 const near = (a, b, tol = 0.04) => Math.abs(a - b) / b <= tol;
+/** Vídeo em tela cheia: caixa, imagem desenhada (object-fit: contain, centralizada) e quadros chegando (não congelou). */
+const fsVideo = (page) => page.evaluate(async () => {
+  const fe = document.fullscreenElement; const v = fe?.querySelector('video');
+  if (!v) return null;
+  const r = v.getBoundingClientRect(); const cs = getComputedStyle(v);
+  const s = Math.min(r.width / v.videoWidth, r.height / v.videoHeight);
+  const cw = v.videoWidth * s; const ch = v.videoHeight * s; // área onde a imagem aparece
+  let frames = 0;
+  await new Promise((res) => { const t0 = performance.now(); const step = () => { frames++; if (performance.now() - t0 < 1000) v.requestVideoFrameCallback(step); else res(); }; v.requestVideoFrameCallback(step); setTimeout(res, 1500); });
+  // outros elementos por cima do vídeo (barra de ferramentas e nome podem aparecer; nada mais)
+  const others = [...fe.querySelectorAll('*')].filter((e) => e !== v && !e.closest('.tile-tools, .tile-label, .tile-badges') && e.getBoundingClientRect().width > r.width * 0.5 && e.getBoundingClientRect().height > r.height * 0.5 && getComputedStyle(e).visibility !== 'hidden' && getComputedStyle(e).opacity !== '0' && !e.contains(v));
+  return {
+    box: [Math.round(r.width), Math.round(r.height)], screen: [innerWidth, innerHeight], video: [v.videoWidth, v.videoHeight],
+    fit: cs.objectFit, pos: cs.objectPosition, filled: Math.max(cw / r.width, ch / r.height) > 0.995,
+    ratio: Math.abs(cw / ch - v.videoWidth / v.videoHeight) < 0.01, frames, paused: v.paused, covering: others.map((e) => e.className).slice(0, 3),
+  };
+});
 
 try {
   const ana = await person('ana_' + sfx);
@@ -145,7 +162,63 @@ try {
     const fsGeo = await a.evaluate(() => { const r = document.fullscreenElement.getBoundingClientRect(); const v = document.fullscreenElement.querySelector('video').getBoundingClientRect(); return { w: r.width, h: r.height, vw: v.width, vh: v.height, iw: innerWidth, ih: innerHeight }; });
     check('em tela cheia o vídeo ocupa a tela inteira', fsGeo.w >= fsGeo.iw - 2 && fsGeo.h >= fsGeo.ih - 2 && fsGeo.vw >= fsGeo.iw - 2, JSON.stringify(fsGeo));
     await shot(a, 'tela-cheia-bloco');
+    let fv = await fsVideo(a);
+    check('tela cheia: a imagem preenche a tela na proporção original, centralizada, sem esticar nem cortar',
+      fv && fv.fit === 'contain' && fv.pos === '50% 50%' && fv.filled && fv.ratio && fv.box[0] >= fv.screen[0] - 2 && fv.box[1] >= fv.screen[1] - 2, JSON.stringify(fv));
+    check('tela cheia: o vídeo continua chegando (sem congelar) e nada cobre a imagem', fv && fv.frames >= 8 && !fv.paused && !fv.covering.length, JSON.stringify({ frames: fv?.frames, covering: fv?.covering }));
+    const fsLabel = await a.getAttribute(`${screenTile} .tile-tool.fs-tool`, 'aria-label');
+    check('tela cheia: o botão do bloco vira "Sair da tela cheia"', fsLabel === 'Sair da tela cheia', fsLabel);
+    for (const [w, h] of [[900, 600], [1920, 1080], [1366, 768]]) {
+      await a.setViewportSize({ width: w, height: h });
+      await a.waitForTimeout(350);
+      fv = await fsVideo(a);
+      check(`tela cheia + janela muda para ${w}x${h}: continua preenchendo na proporção`, fv && fv.filled && fv.ratio && fv.box[0] >= w - 2 && fv.box[1] >= h - 2 && fv.frames >= 8, JSON.stringify(fv));
+    }
+    await a.setViewportSize({ width: 1280, height: 800 });
+    // sair da tela cheia pelo botão: volta para a chamada com a tela em destaque, tocando
+    await a.click(`${screenTile} .tile-tool.fs-tool`);
+    await a.waitForFunction(() => !document.fullscreenElement, null, { timeout: 5000 });
+    await a.waitForTimeout(350);
+    g = await geometry(a);
+    const back = g.tiles.find((t) => t.inSpot);
+    const moving = await a.evaluate((k) => new Promise((res) => { const v = document.querySelector(`[data-testid="tile-${k}:screen"] video`); let n = 0; const t0 = performance.now(); const step = () => { n++; if (performance.now() - t0 < 1000) v.requestVideoFrameCallback(step); else res(n); }; v.requestVideoFrameCallback(step); setTimeout(() => res(n), 1500); }), biaId);
+    check('sair da tela cheia: volta à chamada com a tela em destaque, na proporção e tocando', back?.key === `${biaId}:screen` && near(back.w / back.h, back.video.vw / back.video.vh, 0.03) && moving >= 8 && !(await a.evaluate(() => document.body.innerText.includes('Sair da tela cheia'))),
+      `${Math.round(back?.w)}x${Math.round(back?.h)} quadros=${moving}`);
+
+    // tela cheia "dentro" da tela cheia: chamada inteira -> só o bloco -> volta para a chamada -> sai
+    await a.click('.stage-fs-btn');
+    await a.waitForFunction(() => document.fullscreenElement?.classList.contains('call-stage'), null, { timeout: 5000 });
+    await a.hover(screenTile);
+    await a.click(`${screenTile} .tile-tool.fs-tool`);
+    const nestedIn = await a.waitForFunction((k) => document.fullscreenElement?.dataset.key === `${k}:screen`, biaId, { timeout: 5000 }).then(() => true, () => false);
+    fv = await fsVideo(a);
+    await a.click(`${screenTile} .tile-tool.fs-tool`);
+    const nestedBack = await a.waitForFunction(() => document.fullscreenElement?.classList.contains('call-stage'), null, { timeout: 5000 }).then(() => true, () => false);
+    await a.click('.stage-fs-btn');
+    const nestedOut = await a.waitForFunction(() => !document.fullscreenElement, null, { timeout: 5000 }).then(() => true, () => false);
+    check('tela cheia aninhada: chamada → bloco (ocupa tudo) → volta à chamada → sai', nestedIn && fv?.filled && nestedBack && nestedOut, JSON.stringify({ nestedIn, nestedBack, nestedOut, filled: fv?.filled }));
   }
+  // quem compartilha a tela inteira não vê a própria tela dentro dela (efeito "espelho infinito"): prévia escondida
+  const own = `[data-testid="tile-${biaId}:screen"]`;
+  const ownOff = await b.evaluate((sel) => { const t = document.querySelector(sel); return t ? { off: t.classList.contains('preview-off'), video: !!t.querySelector('video'), btn: !!t.querySelector('[data-testid="show-own-preview"]') } : null; }, own);
+  if (ownOff?.off) {
+    check('quem compartilha a tela inteira: a própria prévia fica escondida, com "Mostrar prévia"', ownOff.btn, JSON.stringify(ownOff));
+    await b.click('[data-testid="show-own-preview"]');
+    const shown = await b.waitForFunction((sel) => !document.querySelector(sel)?.classList.contains('preview-off') && !!document.querySelector(sel + ' video'), own, { timeout: 5000 }).then(() => true, () => false);
+    check('"Mostrar prévia" mostra a própria tela', shown);
+    await b.hover(own);
+    await b.click(`${own} .tile-tool[aria-label="Esconder a prévia"]`);
+    check('"Esconder a prévia" volta a esconder', await b.waitForFunction((sel) => document.querySelector(sel)?.classList.contains('preview-off'), own, { timeout: 5000 }).then(() => true, () => false));
+  } else console.log('INFO a captura de teste não se apresenta como "tela inteira":', JSON.stringify(ownOff));
+  // acoplada e baixa: os participantes vão para uma coluna ao lado e a tela em destaque fica maior
+  await a.click('.stage-mode-btn');
+  await a.setViewportSize({ width: 1280, height: 640 });
+  await a.waitForTimeout(400);
+  const side = await a.evaluate(() => { const f = document.querySelector('.stage-focus'); const s = document.querySelector('.stage-spotlight .tile')?.getBoundingClientRect(); return { side: !!f?.classList.contains('side'), w: Math.round(s?.width || 0), h: Math.round(s?.height || 0) }; });
+  await shot(a, 'acoplado-com-tela');
+  check('acoplada e baixa: participantes ao lado e destaque legível', side.side && side.w >= 300, JSON.stringify(side));
+  await a.setViewportSize({ width: 1280, height: 800 });
+  await a.click('.stage-mode-btn');
   await b.click('[data-testid="toggle-screen"]');
   const fsOff = await a.waitForFunction(() => !document.fullscreenElement, null, { timeout: 8000 }).then(() => true, () => false);
   const gone = await a.waitForSelector(screenTile, { state: 'detached', timeout: 8000 }).then(() => true, () => false);
@@ -181,6 +254,9 @@ try {
   const after = (await geometry(a)).stageH;
   check('arrastar a borda aumenta a altura da chamada acoplada', after > before + 80, `${Math.round(before)} -> ${Math.round(after)}`);
   await a.click('.stage-min-btn');
+  // Espera o palco terminar de encolher (a medição logo após o clique às vezes pegava a altura antiga).
+  await a.waitForFunction(() => window.__papo.voice.info().mode === 'mini'
+    && document.querySelector('.call-stage').getBoundingClientRect().height < 260, null, { timeout: 3000 }).catch(() => {});
   check('minimizar deixa a chamada compacta', (await a.evaluate(() => window.__papo.voice.info().mode)) === 'mini' && (await geometry(a)).stageH < 260);
   await shot(a, 'mini');
   check('nenhum "null/undefined" escrito na chamada (minimizada)', !(await junk(a)).length, (await junk(a)).join(','));

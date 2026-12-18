@@ -1,6 +1,7 @@
 // Componentes de interface: modais, popouts, menus de contexto, avisos, dicas e lightbox.
 import { h, icon, clear } from './dom.js';
 import { S, avatarUrl, PRESENCE_LABEL } from './state.js';
+import { frameEl } from './frames.js';
 
 /** Escala da interface escolhida em Aparência (1 = 100%). Definida por appearance.js em --zoom. */
 export const zoom = () => Number(document.documentElement.style.getPropertyValue('--zoom')) || 1;
@@ -118,7 +119,7 @@ export function promptDialog({ title, label, value = '', placeholder = '', maxLe
 let openPopout = null;
 export function closePopout() { openPopout?.(); }
 
-export function popout(anchor, content, { placement = 'right', cls = '', offset = 8 } = {}) {
+export function popout(anchor, content, { placement = 'right', cls = '', offset = 8, animateOut = false } = {}) {
   closePopout();
   const box = h('div', { class: ['popout', cls], attrs: { role: 'dialog' } }, content);
   document.body.append(box);
@@ -164,7 +165,13 @@ export function popout(anchor, content, { placement = 'right', cls = '', offset 
     popLayer(close);
     document.removeEventListener('mousedown', onDown, true);
     document.removeEventListener('touchstart', onDown, true);
-    box.remove();
+    // Saída animada (opcional): encolhe e some, depois sai da página. Sem animação (movimento reduzido), sai na hora.
+    if (!animateOut || getComputedStyle(box).animationName === 'none') { box.remove(); return; }
+    box.classList.add('leaving');
+    box.setAttribute('aria-hidden', 'true');
+    const done = () => box.remove();
+    box.addEventListener('animationend', done, { once: true });
+    setTimeout(done, 400);
   };
   setTimeout(() => { document.addEventListener('mousedown', onDown, true); document.addEventListener('touchstart', onDown, true); }, 0);
   openPopout = close;
@@ -270,9 +277,16 @@ export function lightbox(src, name) {
 }
 
 // ------------------------------------------------------------------- avatar com bolinha de presença
-export function avatarEl(user, size = 40, { presence = false, cls = '' } = {}) {
+/**
+ * Avatar redondo. frame: undefined = a moldura da pessoa (a partir de 32 px); null/false = sem moldura; 'id' = essa
+ * moldura (prévias). still: moldura parada até passar o mouse (padrão nos avatares pequenos, abaixo de 64 px).
+ */
+export function avatarEl(user, size = 40, { presence = false, cls = '', frame, still } = {}) {
   const wrap = h('div', { class: ['avatar', cls], dataset: { uid: user?.id || 0 }, style: { width: size + 'px', height: size + 'px' } },
     h('img', { src: avatarUrl(user), alt: '', draggable: false, loading: 'lazy' }));
+  const fid = frame === undefined ? (size >= 32 ? user?.avatarFrame : null) : frame || null;
+  const f = fid ? frameEl(fid, { still: still ?? size < 64 }) : null;
+  if (f) { wrap.classList.add('has-frame'); wrap.append(f); }
   if (presence) {
     const p = user?.id === S.me?.id ? (S.me.presenceSetting === 'invisible' ? 'offline' : S.me.presenceSetting) : (user?.presence || 'offline');
     wrap.append(h('span', { class: ['presence', p], attrs: { 'aria-label': PRESENCE_LABEL[p] || p } }));

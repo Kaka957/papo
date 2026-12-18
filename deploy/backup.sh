@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Backup do Papo (Docker Compose): banco PostgreSQL + (se STORAGE=local) arquivos enviados.
+# Backup do Papo (Docker Compose): banco PostgreSQL (inclui os arquivos com STORAGE=db) + (se STORAGE=local) arquivos enviados.
 #   ./backup.sh            faz o backup
 #   ./backup.sh --verify   confere o último backup (SHA-256 + leitura do dump; não restaura nada)
 # Agende no cron (ex.: todo dia às 03:30):
@@ -35,15 +35,18 @@ mv "$DB_FILE.partial" "$DB_FILE"
 sum_file "$DB_FILE"
 FILES=("$DB_FILE" "$DB_FILE.sha256")
 
-if [ "${STORAGE:-local}" = "local" ]; then
+# Sem STORAGE definido o Papo usa "db": os arquivos ficam dentro do PostgreSQL e já entraram no dump acima.
+if [ "${STORAGE:-db}" = "local" ]; then
   UP_FILE="$BACKUP_DIR/papo-uploads-$STAMP.tar.gz"
   # Lê o volume papo_data por um contêiner descartável.
   docker run --rm -v papo_papo_data:/data:ro alpine tar -czf - -C /data . > "$UP_FILE.partial"
   mv "$UP_FILE.partial" "$UP_FILE"
   sum_file "$UP_FILE"
   FILES+=("$UP_FILE" "$UP_FILE.sha256")
-else
+elif [ "${STORAGE:-db}" = "s3" ]; then
   echo "(arquivos enviados estão no S3: use versionamento/replicação do bucket)"
+else
+  echo "(arquivos enviados estão dentro do banco: já fazem parte do dump acima)"
 fi
 
 # Cópia para fora do servidor

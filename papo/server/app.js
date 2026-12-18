@@ -3,7 +3,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { config } from './config.js';
+import { config, uploadsDir } from './config.js';
 import { get, all, run } from './db.js';
 import {
   Router, HttpError, sendJson, securityHeaders, clientIp, checkSameOrigin, limit, limiters, readJson,
@@ -236,11 +236,24 @@ export async function sweepUploads(maxAgeMs = 3600_000) {
 export async function repairMissingImages() {
   const kind = storage().kind;
   if (kind !== 'db' && kind !== 'local') return 0;
-  const refs = (await all(`
+  const REFS = `
     SELECT avatar AS id FROM users WHERE avatar IS NOT NULL UNION SELECT banner FROM users WHERE banner IS NOT NULL
-    UNION SELECT icon FROM servers WHERE icon IS NOT NULL UNION SELECT banner FROM servers WHERE banner IS NOT NULL`)).map((r) => r.id);
-  const missing = [];
-  for (const id of refs) if (!(await storage().stat(id))) missing.push(id);
+    UNION SELECT icon FROM servers WHERE icon IS NOT NULL UNION SELECT banner FROM servers WHERE banner IS NOT NULL`;
+  let missing;
+  if (kind === 'db') {
+    // Uma consulta só (roda a cada 15 minutos; com muitas contas, uma consulta por imagem pesaria no banco).
+    missing = (await all(`SELECT r.id FROM (${REFS}) r WHERE NOT EXISTS (SELECT 1 FROM file_objects f WHERE f.id = r.id)`)).map((r) => r.id);
+  } else {
+    const refs = (await all(REFS)).map((r) => r.id);
+    missing = [];
+    for (const id of refs) if (!(await storage().stat(id))) missing.push(id);
+    // Disco local: se NENHUMA imagem foi encontrada, o mais provável é a pasta errada (DATA_DIR trocado, volume não
+    // montado), não a perda de tudo. Zerar as referências aí seria irreversível; só avisa.
+    if (missing.length && missing.length === refs.length && refs.length >= 3) {
+      console.error(`[arquivos] Nenhuma das ${refs.length} imagens de perfil/servidor foi encontrada em ${uploadsDir}. Confira DATA_DIR e o disco montado. Nada foi alterado.`);
+      return 0;
+    }
+  }
   if (!missing.length) return 0;
   const m = missing.map(() => '?').join(',');
   const users = (await all(`SELECT id FROM users WHERE avatar IN (${m}) OR banner IN (${m})`, ...missing, ...missing)).map((r) => r.id);
@@ -255,6 +268,18 @@ export async function repairMissingImages() {
   for (const uid of users) await broadcastUser(uid).catch(() => {});
   for (const sid of servers) await broadcastServerUpdate(sid).catch(() => {});
   return missing.length;
+}
+
+// Plus que venceu sozinho (sem ninguém mexer no painel): avisa quem vê a pessoa, para a moldura exclusiva, a cor do
+// nome e o selo sumirem na hora para todos (o servidor já não os devolve; isto só atualiza as telas abertas).
+let plusSweepAt = Date.now() - 20 * 60_000;
+export async function announcePlusExpirations(now = Date.now()) {
+  const rows = await all('SELECT id FROM users WHERE plus_until > ? AND plus_until <= ?', plusSweepAt, now);
+  plusSweepAt = now;
+  if (!rows.length) return [];
+  const { broadcastUser } = await import('./events.js');
+  for (const r of rows) await broadcastUser(r.id).catch(() => {});
+  return rows.map((r) => r.id);
 }
 
 async function housekeeping() {
@@ -277,6 +302,8 @@ export function createServer() {
   tick();
   const timer = setInterval(tick, 15 * 60_000);
   timer.unref();
-  server.on('close', () => clearInterval(timer));
+  const plusTimer = setInterval(() => announcePlusExpirations().catch((e) => console.error('[plus]', e)), 60_000);
+  plusTimer.unref();
+  server.on('close', () => { clearInterval(timer); clearInterval(plusTimer); });
   return server;
 }

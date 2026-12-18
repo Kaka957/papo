@@ -155,7 +155,87 @@ try {
     const g = await stageOk();
     check(`janela ${label}: palco inteiro, vídeos tocando e controles visíveis`, g.n >= 2 && g.inside && g.playing && g.controls, JSON.stringify(g));
   }
-  await a.click('[data-testid="toggle-screen"]');
+  await a.click('[data-testid="toggle-screen"]'); // (a partir daqui nada da tela deste computador é capturado)
+
+  // ---------------------------------------------------------------- 5) tela cheia de um compartilhamento recebido no app
+  // A Bia (Chrome, captura de teste) compartilha; a Ana abre em tela cheia no app do Windows. A janela vira tela cheia do
+  // sistema, a imagem preenche na proporção original e continua chegando; sair (botão ou Esc de verdade) volta a janela
+  // ao tamanho de antes — maximizada ou pequena — com a chamada intacta. Inclui tela cheia "dentro" da tela cheia.
+  const bId = await b.evaluate(() => window.__papo.S.me.id);
+  const tileSel = `[data-testid="tile-${bId}:screen"]`;
+  await b.click('[data-testid="toggle-screen"]');
+  await a.waitForFunction((s) => document.querySelector(s + ' video')?.videoWidth > 0, tileSel, { timeout: 20000 });
+  const win = () => app.evaluate(({ BrowserWindow }) => {
+    const w = BrowserWindow.getAllWindows().find((x) => x.getTitle() === 'Papo');
+    const c = w.getContentBounds();
+    return { full: w.isFullScreen(), max: w.isMaximized(), w: c.width, h: c.height };
+  });
+  const realEsc = () => app.evaluate(({ BrowserWindow }) => {
+    const w = BrowserWindow.getAllWindows().find((x) => x.getTitle() === 'Papo');
+    w.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    w.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+  });
+  const fsVideo = () => a.evaluate(async () => {
+    const fe = document.fullscreenElement; const v = fe?.querySelector('video');
+    if (!v) return null;
+    const r = v.getBoundingClientRect();
+    const k = Math.min(r.width / v.videoWidth, r.height / v.videoHeight);
+    let frames = 0;
+    await new Promise((res) => { const t0 = performance.now(); const step = () => { frames++; if (performance.now() - t0 < 1000) v.requestVideoFrameCallback(step); else res(); }; v.requestVideoFrameCallback(step); setTimeout(res, 1500); });
+    return {
+      box: [Math.round(r.width), Math.round(r.height)], page: [innerWidth, innerHeight], fit: getComputedStyle(v).objectFit,
+      filled: Math.max((v.videoWidth * k) / r.width, (v.videoHeight * k) / r.height) > 0.995, frames,
+    };
+  });
+  const enterTileFs = async () => {
+    await a.hover(tileSel);
+    await a.click(`${tileSel} .tile-tool.fs-tool`);
+    await a.waitForFunction((k) => document.fullscreenElement?.dataset.key === k, `${bId}:screen`, { timeout: 5000 });
+    await a.waitForTimeout(900); // a janela leva um instante para virar tela cheia do sistema
+  };
+  const settle = async () => { await a.waitForFunction(() => !document.fullscreenElement, null, { timeout: 5000 }); await a.waitForTimeout(1000); };
+  const stageBack = () => a.evaluate((k) => {
+    const t = document.querySelector(`.stage-spotlight [data-testid="tile-${k}:screen"]`); const v = t?.querySelector('video');
+    const r = t?.getBoundingClientRect();
+    return { spot: !!t, playing: !!v && !v.paused && v.videoWidth > 0, ratioOk: !!r && Math.abs(r.width / r.height - v.videoWidth / v.videoHeight) < 0.04 };
+  }, bId);
+
+  const w0 = await win();
+  await enterTileFs();
+  let w1 = await win();
+  let fv = await fsVideo();
+  check('app: tela cheia do compartilhamento vira tela cheia da janela', w1.full, JSON.stringify(w1));
+  check('app: em tela cheia a imagem preenche a tela na proporção original e continua chegando', fv && fv.fit === 'contain' && fv.filled && fv.box[0] >= fv.page[0] - 2 && fv.box[1] >= fv.page[1] - 2 && fv.frames >= 8, JSON.stringify(fv));
+  await a.click(`${tileSel} .tile-tool.fs-tool`); // sair pelo botão
+  await settle();
+  let w2 = await win();
+  let sb = await stageBack();
+  check('app: sair pelo botão volta a janela ao estado anterior (maximizada) e à chamada', !w2.full && w2.max === w0.max && sb.spot && sb.playing && sb.ratioOk, JSON.stringify({ antes: w0, depois: w2, palco: sb }));
+
+  // tela cheia aninhada + Esc de verdade (sai de tudo)
+  await a.click('.stage-fs-btn');
+  await a.waitForFunction(() => document.fullscreenElement?.classList.contains('call-stage'), null, { timeout: 5000 });
+  await enterTileFs();
+  w1 = await win();
+  fv = await fsVideo();
+  await realEsc();
+  await settle();
+  w2 = await win();
+  sb = await stageBack();
+  check('app: chamada em tela cheia → bloco em tela cheia → Esc sai de tudo e a janela volta maximizada', w1.full && fv?.filled && !w2.full && w2.max === w0.max && sb.playing, JSON.stringify({ dentro: w1, filled: fv?.filled, depois: w2 }));
+
+  // janela pequena: entra e sai da tela cheia e volta ao mesmo tamanho
+  await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows().find((x) => x.getTitle() === 'Papo'); w.unmaximize(); w.setContentSize(900, 600); });
+  await a.waitForTimeout(700);
+  const small = await win();
+  await enterTileFs();
+  fv = await fsVideo();
+  await realEsc();
+  await settle();
+  w2 = await win();
+  sb = await stageBack();
+  check('app: janela pequena → tela cheia preenche → Esc volta ao mesmo tamanho, com a chamada intacta', fv?.filled && !w2.full && Math.abs(w2.w - small.w) <= 2 && Math.abs(w2.h - small.h) <= 2 && sb.playing && sb.ratioOk, JSON.stringify({ antes: small, filled: fv?.filled, depois: w2, palco: sb }));
+  await b.click('[data-testid="toggle-screen"]');
 } catch (err) {
   check('execução do roteiro', false, err.message.split('\n')[0]);
 } finally {

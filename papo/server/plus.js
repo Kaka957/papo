@@ -31,6 +31,7 @@ export function plusPerks() {
   return [
     { key: 'badge', title: 'Selo Plus', text: 'Um selo ao lado do seu nome, no perfil e na lista de membros.' },
     { key: 'nameColor', title: 'Cor do nome', text: 'Escolha a cor do seu nome nas conversas e na lista de membros.' },
+    { key: 'frames', title: 'Molduras exclusivas', text: '5 molduras animadas só do Plus — Nebulosa, Fênix, Cristal, Neon e Realeza — que todo mundo vê no seu perfil.' },
     { key: 'emojis', title: 'Emojis exclusivos', text: 'Pacote de emojis do Papo, incluindo animados, para mensagens e reações.' },
     { key: 'messages', title: 'Mensagens maiores', text: `Até ${config.plusMaxMessage} caracteres por mensagem (grátis: ${config.maxMessage}).` },
     { key: 'uploads', title: 'Arquivos maiores', text: `Envios de até ${config.plusMaxUploadMB} MB (grátis: ${config.maxUploadMB} MB).` },

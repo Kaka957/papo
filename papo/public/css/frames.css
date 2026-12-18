@@ -1,0 +1,182 @@
+/* Molduras de perfil (desenho em js/frames.js; permissão no servidor).
+   A moldura é 40% maior que o avatar e centralizada nele. Distâncias dos anéis em % do raio da moldura:
+   o avatar vai até 71,4%; os anéis ficam entre ~72,5% e ~86%. Peças com .pf-back ficam ATRÁS da foto
+   (aparecem em volta, nunca por cima do rosto). Só se anima transform/opacidade. */
+
+.avatar.has-frame { isolation: isolate; }
+.avatar.has-frame > img { position: relative; z-index: 1; }
+.avatar.has-frame > .presence { z-index: 3; }
+.avatar > .pf { position: absolute; inset: -20%; pointer-events: none; }
+.pf > * { z-index: 2; }
+.pf > .pf-back { z-index: 0; }
+.pf i { display: block; font-style: normal; }
+.pf-l { position: absolute; inset: 0; border-radius: 50%; }
+.pf > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.pf-defs { position: absolute; width: 0; height: 0; }
+.pf-at { position: absolute; inset: 0; rotate: var(--a); }
+.pf-at > * { position: absolute; left: 50%; top: var(--t); translate: -50% -50%; }
+.pf-at > * > svg, .pf-bit > svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.pf-bit { position: absolute; width: var(--s); aspect-ratio: 1; }
+
+/* Parada (avatares pequenos): só anima ao passar o mouse sobre o avatar ou sobre a linha dele. */
+.pf.still, .pf.still * { animation-play-state: paused !important; }
+:hover > .avatar > .pf.still, :hover > .avatar > .pf.still *,
+.avatar:hover > .pf.still, .avatar:hover > .pf.still * { animation-play-state: running !important; }
+
+@keyframes pf-spin { to { rotate: 360deg; } }
+@keyframes pf-breathe { from { opacity: .55; scale: .98; } to { opacity: 1; scale: 1.03; } }
+@keyframes pf-twinkle { 0%, 100% { opacity: .15; scale: .5; } 50% { opacity: 1; scale: 1; } }
+
+/* ---------------------------------------------------------------- Aurora (grátis) */
+.pf-aurora .au-glow {
+  background: conic-gradient(#3ef2c3, #36c9ff, #8b6bff, #ff7ad9, #3ef2c3); filter: blur(5px); opacity: .8;
+  mask: radial-gradient(closest-side, #0000 64%, #000 76%, #000 86%, #0000 99%);
+  animation: pf-spin 14s linear infinite reverse, pf-breathe 3.6s ease-in-out infinite alternate;
+}
+.pf-aurora .au-band {
+  background: conic-gradient(#3ef2c3, #36c9ff 25%, #8b6bff 50%, #ff7ad9 72%, #3ef2c3);
+  mask: radial-gradient(closest-side, #0000 72%, #000 73.5%, #000 82.5%, #0000 84%); animation: pf-spin 9s linear infinite;
+}
+.pf-aurora .au-shine {
+  background: conic-gradient(#fff0 0 76%, #ffffffe0 88%, #fff0 97%); mix-blend-mode: screen;
+  mask: radial-gradient(closest-side, #0000 72%, #000 73.5%, #000 82.5%, #0000 84%); animation: pf-spin 3.4s linear infinite;
+}
+.pf-aurora .au-curtain {
+  width: 6%; height: 20%; border-radius: 50%; transform-origin: 50% 100%;
+  background: linear-gradient(to top, #3ef2c300, #3ef2c3 40%, #8b6bffd0 75%, #8b6bff00);
+  animation: au-curtain 2.8s ease-in-out var(--d) infinite alternate;
+}
+@keyframes au-curtain { from { scale: 1 .5; opacity: .2; } to { scale: 1 1.15; opacity: .95; } }
+
+/* ---------------------------------------------------------------- Órbita (grátis) */
+.pf-orbita .or-core { background: conic-gradient(#5b8cff, #a66bff, #59d0ff, #5b8cff); mask: radial-gradient(closest-side, #0000 72%, #000 73.2%, #000 76.5%, #0000 77.8%); }
+.pf-orbita .or-path { inset: 7.5%; border: 1.5px dashed #b4c2ffa8; animation: pf-spin 40s linear infinite; }
+.pf-orbita .or-o1 { animation: pf-spin 7s linear infinite; }
+.pf-orbita .or-o2 { animation: pf-spin 12s linear -5s infinite; }
+.pf-orbita .or-trail { position: absolute; inset: 0; border-radius: 50%; background: conic-gradient(#7fb2ff00 0 290deg, #9cc4ffd9 360deg); mask: radial-gradient(closest-side, #0000 82.6%, #000 84%, #000 86%, #0000 87.4%); }
+.pf-orbita .or-planet {
+  position: absolute; left: 50%; top: 7.5%; width: 12.5%; aspect-ratio: 1; translate: -50% -50%; border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #fff 0 8%, #9cc4ff 24%, #3a5bdc 70%, #1d2a7a); box-shadow: 0 0 6px #7fb2ffb0;
+}
+.pf-orbita .or-planet::after { content: ''; position: absolute; left: -38%; right: -38%; top: 38%; height: 24%; border-radius: 50%; border: 1.5px solid #dfe8ffd0; rotate: -18deg; }
+.pf-orbita .or-moon {
+  position: absolute; left: 50%; top: 7.5%; width: 6.5%; aspect-ratio: 1; translate: -50% -50%; border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #fff, #ffc3a0 45%, #e06a4c); box-shadow: 0 0 5px #ffb08a;
+}
+.pf-orbita .or-twinkle { width: 3%; aspect-ratio: 1; border-radius: 50%; background: #fff; box-shadow: 0 0 4px #fff; animation: pf-twinkle 2.4s ease-in-out var(--d) infinite; }
+
+/* ---------------------------------------------------------------- Sakura (grátis) */
+.pf-sakura .sk-glow { background: radial-gradient(closest-side, #0000 66%, #ff9cc85c 78%, #0000 94%); animation: pf-breathe 3s ease-in-out infinite alternate; }
+.pf-sakura .sk-band { background: conic-gradient(#ffc1dc, #ff8fbf, #ffe0ee, #ff9ac8, #ffd1e6, #ffc1dc); mask: radial-gradient(closest-side, #0000 72%, #000 73.5%, #000 80%, #0000 81.5%); }
+.pf-sakura .sk-sway { transform-box: view-box; transform-origin: 4px 46px; animation: sk-sway 3.2s ease-in-out infinite alternate; }
+@keyframes sk-sway { from { transform: rotate(-3deg); } to { transform: rotate(4deg); } }
+.pf-sakura .sk-petal {
+  aspect-ratio: 1.4 / 1; border-radius: 80% 0 80% 0; background: linear-gradient(135deg, #fff2f8, #ff8fbf); opacity: 0;
+  animation: sk-fall var(--dur, 6s) linear var(--d) infinite;
+}
+@keyframes sk-fall {
+  0% { opacity: 0; translate: 0 0; rotate: 0deg; }
+  10% { opacity: .95; }
+  50% { translate: 60% 650%; }
+  85% { opacity: .9; }
+  100% { opacity: 0; translate: -20% 1300%; rotate: 320deg; }
+}
+
+/* ---------------------------------------------------------------- Nebulosa (Plus) */
+.pf-nebulosa .nb-halo { background: radial-gradient(closest-side, #0000 62%, #9b5cff66 76%, #3ad0ff2e 89%, #0000 100%); animation: pf-breathe 4s ease-in-out infinite alternate; }
+.pf-nebulosa .nb-clouds { mask: radial-gradient(closest-side, #0000 66%, #000 75%, #000 93%, #0000 100%); animation: pf-spin 22s linear infinite; }
+.pf-nebulosa .nb-cloud { position: absolute; width: 50%; aspect-ratio: 1; border-radius: 50%; mix-blend-mode: screen; }
+.pf-nebulosa .nb-cloud.c1 { left: -6%; top: -6%; background: radial-gradient(circle, #c04dffd9, #c04dff00 68%); }
+.pf-nebulosa .nb-cloud.c2 { right: -8%; top: 28%; background: radial-gradient(circle, #3ad0ffc0, #3ad0ff00 68%); }
+.pf-nebulosa .nb-cloud.c3 { left: 22%; bottom: -10%; background: radial-gradient(circle, #ff4fa3c0, #ff4fa300 68%); }
+.pf-nebulosa .nb-band {
+  background: conic-gradient(#7b3bff, #e04dff, #3ad0ff, #7b3bff, #ff5fb0, #7b3bff);
+  mask: radial-gradient(closest-side, #0000 72%, #000 73.5%, #000 83%, #0000 84.5%); animation: pf-spin 10s linear infinite;
+}
+.pf-nebulosa .nb-band2 {
+  background: conic-gradient(#fff0 0 58%, #ffffffd0 75%, #fff0 90%); mix-blend-mode: screen;
+  mask: radial-gradient(closest-side, #0000 75%, #000 76.5%, #000 80%, #0000 81.5%); animation: pf-spin 4.5s linear infinite reverse;
+}
+.pf-nebulosa .nb-rim { background: conic-gradient(#d6b8ff, #8fe8ff, #ffc2e2, #d6b8ff); opacity: .75; mask: radial-gradient(closest-side, #0000 85%, #000 85.8%, #000 87%, #0000 87.8%); }
+.pf-nebulosa .nb-star { width: var(--s); aspect-ratio: 1; animation: nb-twinkle 2.2s ease-in-out var(--d) infinite; }
+@keyframes nb-twinkle { 0%, 100% { opacity: .2; scale: .35; rotate: 0deg; } 50% { opacity: 1; scale: 1; rotate: 45deg; } }
+.pf-nebulosa .nb-moon-orbit { animation: pf-spin 6s linear infinite; }
+.pf-nebulosa .nb-moon { position: absolute; left: 50%; top: 4.5%; width: 4.5%; aspect-ratio: 1; translate: -50% -50%; border-radius: 50%; background: #fff; box-shadow: 0 0 6px 2px #b98cff; }
+.pf-nebulosa .nb-comet {
+  position: absolute; left: 0; top: 6%; width: 36%; height: 2.2%; border-radius: 99px; rotate: 24deg; opacity: 0;
+  background: linear-gradient(90deg, #fff0, #ffffffd0 80%, #fff); animation: nb-comet 6.5s ease-in 1.2s infinite;
+}
+@keyframes nb-comet { 0% { opacity: 0; translate: -40% 0; } 4% { opacity: 1; } 16%, 100% { opacity: 0; translate: 230% 0; } }
+
+/* ---------------------------------------------------------------- Fênix (Plus) */
+.pf-fenix .fx-glow { background: radial-gradient(closest-side, #0000 60%, #ff7a1a8c 74%, #ff3d0044 87%, #0000 100%); animation: fx-pulse 1.6s ease-in-out infinite alternate; }
+@keyframes fx-pulse { from { opacity: .6; scale: .97; } to { opacity: 1; scale: 1.04; } }
+.pf-fenix .fx-wing { transform-origin: 50% 50%; }
+.pf-fenix .fx-wing.left { animation: fx-flap-l 1.5s ease-in-out infinite alternate; }
+.pf-fenix .fx-wing.right { animation: fx-flap-r 1.5s ease-in-out infinite alternate; }
+@keyframes fx-flap-l { from { rotate: 9deg; } to { rotate: -7deg; } }
+@keyframes fx-flap-r { from { rotate: -9deg; } to { rotate: 7deg; } }
+.pf-fenix .fx-flame { width: 10%; aspect-ratio: 20 / 32; transform-origin: 50% 100%; animation: fx-flame var(--dur, .7s) ease-in-out var(--d) infinite alternate; }
+.pf-fenix .fx-flame.big { width: 13%; }
+@keyframes fx-flame { from { scale: .88 .76; opacity: .85; } to { scale: 1.06 1.14; opacity: 1; } }
+.pf-fenix .fx-band {
+  background: conic-gradient(#ff3b0f, #ffb020, #ff5a14, #ffd34d, #ff3b0f);
+  mask: radial-gradient(closest-side, #0000 72%, #000 73.5%, #000 81%, #0000 82.5%);
+  animation: pf-spin 3.5s linear infinite, fx-flicker .9s steps(2) infinite;
+}
+@keyframes fx-flicker { 0% { opacity: 1; } 50% { opacity: .84; } }
+.pf-fenix .fx-core { background: #fff3b0; opacity: .85; mask: radial-gradient(closest-side, #0000 72%, #000 72.8%, #000 74%, #0000 74.8%); }
+.pf-fenix .fx-ember { border-radius: 50%; background: radial-gradient(circle, #fff6c9, #ffb020 45%, #ff4d1c00 72%); opacity: 0; animation: fx-rise var(--dur, 2.4s) ease-out var(--d) infinite; }
+@keyframes fx-rise { 0% { opacity: 0; translate: 0 0; } 15% { opacity: 1; } 100% { opacity: 0; translate: 80% -900%; } }
+
+/* ---------------------------------------------------------------- Cristal (Plus) */
+.pf-cristal .cr-frost { background: radial-gradient(closest-side, #0000 62%, #9fe6ff70 76%, #e8fbff33 90%, #0000 100%); animation: pf-breathe 3.4s ease-in-out infinite alternate; }
+.pf-cristal .cr-band { background: conic-gradient(#e9fbff, #8fdcff, #4aa8ff, #c9f4ff, #fff, #7fc8ff, #e9fbff); mask: radial-gradient(closest-side, #0000 72%, #000 73.5%, #000 81%, #0000 82.5%); }
+.pf-cristal .cr-glint {
+  background: conic-gradient(#fff0 0 84%, #fff 93%, #fff0 100%); mix-blend-mode: screen;
+  mask: radial-gradient(closest-side, #0000 72%, #000 73.5%, #000 81%, #0000 82.5%); animation: pf-spin 3.2s cubic-bezier(.5, 0, .5, 1) infinite;
+}
+.pf-cristal .cr-shard { aspect-ratio: 12 / 28; transform-origin: 50% 100%; animation: cr-shimmer 2.6s ease-in-out var(--d) infinite alternate; }
+.pf-cristal .cr-shard.big { width: 7.5%; }
+.pf-cristal .cr-shard.small { width: 5.5%; }
+.pf-cristal .cr-facet { animation: cr-facet 2.6s ease-in-out infinite alternate; animation-delay: inherit; }
+@keyframes cr-shimmer { from { scale: .94; } to { scale: 1.07; } }
+@keyframes cr-facet { from { opacity: .1; } to { opacity: .9; } }
+.pf-cristal .cr-flake { opacity: 0; animation: cr-snow var(--dur, 7s) linear var(--d) infinite; }
+@keyframes cr-snow { 0% { opacity: 0; translate: 0 0; rotate: 0deg; } 12% { opacity: .95; } 85% { opacity: .85; } 100% { opacity: 0; translate: 40% 1500%; rotate: 220deg; } }
+.pf-cristal .cr-spark { width: 5%; aspect-ratio: 1; animation: nb-twinkle 1.9s ease-in-out var(--d) infinite; }
+
+/* ---------------------------------------------------------------- Neon (Plus) */
+.pf-neon .ne-haze { background: radial-gradient(closest-side, #0000 64%, #22f0ff3d 76%, #ff2bd624 88%, #0000 100%); animation: pf-breathe 2.2s ease-in-out infinite alternate; }
+.pf-neon .ne-glitch { animation: ne-glitch 5s steps(1) infinite; }
+@keyframes ne-glitch { 0%, 91%, 95%, 100% { translate: 0 0; opacity: 1; } 92% { translate: 1.5% 0; opacity: .7; } 93% { translate: -1% 0; } 94% { translate: .5% 0; opacity: .85; } }
+.pf-neon .ne-outer { inset: 8%; border: 2px solid #8ff8ff; box-shadow: 0 0 4px #22f0ff, 0 0 10px #22f0ffb3, inset 0 0 4px #22f0ff; animation: ne-flicker 3.7s linear infinite; }
+@keyframes ne-flicker { 0%, 18%, 22%, 62%, 64%, 100% { opacity: 1; } 20% { opacity: .35; } 63% { opacity: .6; } }
+.pf-neon .ne-dash-in { background: repeating-conic-gradient(#ff2bd6 0 14deg, #0000 14deg 24deg); mask: radial-gradient(closest-side, #0000 72%, #000 73%, #000 77%, #0000 78%); animation: pf-spin 6s linear infinite; }
+.pf-neon .ne-dash-out { background: repeating-conic-gradient(#22f0ff 0 4deg, #0000 4deg 11deg); opacity: .85; mask: radial-gradient(closest-side, #0000 89%, #000 89.8%, #000 92%, #0000 92.8%); animation: pf-spin 11s linear infinite reverse; }
+.pf-neon .ne-scan { background: conic-gradient(#fff0 0 82%, #fff 100%); mix-blend-mode: screen; opacity: .9; mask: radial-gradient(closest-side, #0000 72%, #000 73%, #000 82%, #0000 83%); animation: pf-spin 1.8s linear infinite; }
+.pf-neon .ne-bracket { width: 16%; aspect-ratio: 20 / 12; animation: ne-pulse 1.8s ease-in-out var(--d) infinite alternate; }
+@keyframes ne-pulse { from { scale: .9; opacity: .55; } to { scale: 1.08; opacity: 1; } }
+.pf-neon .ne-nodes { animation: pf-spin 4s linear infinite reverse; }
+.pf-neon .ne-node { position: absolute; width: 4%; aspect-ratio: 1; background: #eaffff; box-shadow: 0 0 5px #22f0ff, 0 0 9px #22f0ff; rotate: 45deg; translate: -50% -50%; }
+.pf-neon .ne-node.n1 { left: 50%; top: 6%; }
+.pf-neon .ne-node.n2 { left: 88.1%; top: 72%; }
+.pf-neon .ne-node.n3 { left: 11.9%; top: 72%; }
+
+/* ---------------------------------------------------------------- Realeza (Plus) */
+.pf-realeza .re-aura { background: radial-gradient(closest-side, #0000 62%, #ffd36a66 76%, #ffb40026 90%, #0000 100%); animation: pf-breathe 3s ease-in-out infinite alternate; }
+.pf-realeza .re-band {
+  background: conic-gradient(#8a5a0c, #f6d77a, #b8860b, #fff1b8, #9b6a12, #f2c64b, #8a5a0c);
+  mask: radial-gradient(closest-side, #0000 72%, #000 73.2%, #000 83.5%, #0000 84.7%); animation: pf-spin 18s linear infinite;
+}
+.pf-realeza .re-edge { background: #5e3b06; opacity: .85; mask: radial-gradient(closest-side, #0000 72.6%, #000 73%, #000 74%, #0000 74.4%, #0000 82.4%, #000 82.8%, #000 83.8%, #0000 84.2%); }
+.pf-realeza .re-shine { background: conic-gradient(#fff0 0 80%, #fffbe6 90%, #fff0 98%); mix-blend-mode: screen; mask: radial-gradient(closest-side, #0000 72%, #000 73.2%, #000 83.5%, #0000 84.7%); animation: pf-spin 4.2s linear infinite; }
+.pf-realeza .re-gem { width: 7.5%; aspect-ratio: 1; animation: re-gem 2.4s ease-in-out var(--d) infinite alternate; }
+@keyframes re-gem { from { scale: .9; opacity: .82; } to { scale: 1.1; opacity: 1; } }
+.pf-realeza .re-crown { width: 30%; aspect-ratio: 40 / 26; animation: re-bob 2.4s ease-in-out infinite alternate; }
+@keyframes re-bob { from { translate: -50% -50%; } to { translate: -50% -64%; } }
+.pf-realeza .re-crown-gem { animation: re-glint 1.6s ease-in-out infinite alternate; }
+.pf-realeza .re-crown-gem.b { animation-delay: -.8s; }
+@keyframes re-glint { from { opacity: .6; } to { opacity: 1; } }
+.pf-realeza .re-spark { opacity: 0; animation: re-rise var(--dur, 3.2s) ease-out var(--d) infinite; }
+@keyframes re-rise { 0% { opacity: 0; translate: 0 0; scale: .4; } 25% { opacity: 1; scale: 1; } 100% { opacity: 0; translate: 0 -260%; scale: .5; rotate: 90deg; } }

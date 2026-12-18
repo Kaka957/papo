@@ -18,7 +18,7 @@ await new Promise((r) => cdn.listen(0, '127.0.0.1', r));
 const app = await startApp({ ACTIVITY_ART_CDN: `http://127.0.0.1:${cdn.address().port}` }, { mail: false });
 console.log(`Papo de teste em ${app.base} (banco: ${app.kind})\n`);
 let failed = 0;
-const ALL = ['friends.e2e.mjs', 'layout.e2e.mjs', 'social.e2e.mjs', 'messages.e2e.mjs', 'profile.e2e.mjs', 'webrtc.e2e.mjs', 'call-layout.e2e.mjs', 'plus-admin.e2e.mjs', 'moderation.e2e.mjs', 'activity-art.e2e.mjs'];
+const ALL = ['friends.e2e.mjs', 'layout.e2e.mjs', 'social.e2e.mjs', 'messages.e2e.mjs', 'profile.e2e.mjs', 'webrtc.e2e.mjs', 'call-layout.e2e.mjs', 'plus-admin.e2e.mjs', 'moderation.e2e.mjs', 'activity-art.e2e.mjs', 'frames.e2e.mjs'];
 const chosen = process.argv.slice(2).filter((a) => a.endsWith('.mjs'));
 for (const f of chosen.length ? chosen : ALL) {
   console.log(`▶ ${f}`);

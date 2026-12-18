@@ -5,6 +5,7 @@ import { isOnline } from './realtime.js';
 import { currentActivity } from './activity.js';
 import { readSettings } from './settings.js';
 import { isAdmin, isOwner, plusStatus } from './plus.js';
+import { visibleFrame } from './frames.js';
 
 // ------------------------------------------------------------ Permissões
 export const P = {
@@ -154,6 +155,7 @@ export function publicUser(u, viewerId) {
     activity: activityFor(u, viewerId),
     plus,
     nameColor: plus ? u.name_color : null,
+    avatarFrame: visibleFrame(u.avatar_frame, plus),
     createdAt: u.created_at,
   };
 }
@@ -168,6 +170,7 @@ export function selfUser(u) {
     admin: isAdmin(u),
     owner: isOwner(u),
     rawNameColor: u.name_color,
+    rawAvatarFrame: u.avatar_frame || null, // a escolha salva (pode estar pausada se for exclusiva e o Plus venceu)
     termsVersion: u.terms_version,
     // Dados da própria conta (nunca vão para outras pessoas: publicUser não os inclui).
     email: u.email || null,

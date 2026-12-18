@@ -236,16 +236,21 @@ export function activityCard(a, { compact = false } = {}) {
   return card;
 }
 
-// Atualiza a cada segundo os tempos ("12:34 decorridos") e as barras de música que estiverem na tela.
+// Atualiza os tempos ("12:34 decorridos") e as barras de música que estiverem na tela. Confere 4x por segundo (cada
+// atividade começou num instante diferente; com 1x por segundo o relógio podia ficar quase 1 s atrasado) e só mexe na
+// página quando o texto muda.
+const setText = (el, t) => { if (el.textContent !== t) el.textContent = t; };
 function tickOne(root) {
   const now = Date.now();
-  for (const el of root.querySelectorAll('[data-since]')) el.textContent = fmtClock(now - Number(el.dataset.since)) + ' decorrido(s)';
+  for (const el of root.querySelectorAll('[data-since]')) setText(el, fmtClock(now - Number(el.dataset.since)) + ' decorrido(s)');
   for (const el of root.querySelectorAll('[data-from]')) {
     const from = Number(el.dataset.from);
     const to = Number(el.dataset.to);
     const cur = Math.min(Math.max(now - from, 0), to - from);
-    el.querySelector('.ac-cur').textContent = fmtClock(cur);
+    const label = el.querySelector('.ac-cur');
+    if (label.textContent === fmtClock(cur)) continue;
+    label.textContent = fmtClock(cur);
     el.querySelector('.ac-bar i').style.setProperty('width', ((cur / (to - from)) * 100).toFixed(1) + '%');
   }
 }
-setInterval(() => { if (document.querySelector('[data-since], [data-from]')) tickOne(document); }, 1000);
+setInterval(() => { if (document.querySelector('[data-since], [data-from]')) tickOne(document); }, 250);

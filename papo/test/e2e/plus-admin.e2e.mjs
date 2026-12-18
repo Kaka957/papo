@@ -53,7 +53,7 @@ try {
   check('página do Plus: mostra que não está ativo', (await j.getAttribute('[data-testid="plus-status"]', 'data-active')) === 'false');
   const perks = await j.locator('[data-testid="plus-perks"] li').count();
   const page = await text(j, '[data-testid="plus-page"]');
-  check('página do Plus: lista os benefícios reais (7) e os limites atuais', perks === 7 && page.includes('2.000 caracteres') && page.includes('720p'), `${perks} benefícios`);
+  check('página do Plus: lista os benefícios reais (8, com as molduras) e os limites atuais', perks === 8 && page.includes('2.000 caracteres') && page.includes('720p'), `${perks} benefícios`);
   check('página do Plus: explica como conseguir, sem pagamento inventado e com o ID da conta', page.includes('ainda não existe pagamento') && page.includes(String(joao.me.id)));
 
   // ---- a Ana vira administradora pela linha de comando (como o dono do servidor faria)
