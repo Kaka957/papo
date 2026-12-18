@@ -84,11 +84,12 @@ export function emitToConn(connId, t, d) {
 }
 
 /** Encerra todas as conexões de um usuário (ex.: conta excluída, logout geral). */
-export function closeUser(userId) {
+/** Fecha todas as conexões da pessoa. data.reason: 'suspended' (com data.ban), 'deleted' ou nada (saiu de tudo). */
+export function closeUser(userId, data = {}) {
   const m = byUser.get(userId);
   if (!m) return;
   for (const conn of [...m.values()]) {
-    write(conn, 'session_end', {});
+    write(conn, 'session_end', data);
     conn.res.end();
   }
 }

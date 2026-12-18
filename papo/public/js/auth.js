@@ -1,6 +1,6 @@
 // Telas de entrada: login, cadastro (com aceite dos Termos e declaração de maioridade),
 // recuperação de senha por e-mail e confirmação de e-mail.
-import { h, clear } from './dom.js';
+import { h, clear, icon, fmtFull } from './dom.js';
 import { GET, POST } from './api.js';
 
 export function logo(size = 48, src = '/img/logo.svg') {
@@ -130,6 +130,8 @@ export function renderAuth(root, onDone, mode = modeFromPath()) {
       }
       onDone();
     } catch (ex) {
+      // Conta suspensa: tela própria com o motivo e as datas (não um erro genérico de login).
+      if (ex.status === 403 && ex.data?.ban) { renderSuspended(root, ex.data.ban, () => switchTo('login')); return; }
       err.textContent = ex.message;
       submit.disabled = false;
     }
@@ -234,4 +236,76 @@ function verifyCard(link) {
     .then(() => done(true, 'E-mail confirmado! Agora ele pode ser usado para recuperar sua senha.'))
     .catch((e) => done(false, e.message));
   return card;
+}
+
+// ------------------------------------------------------------ conta suspensa
+const SUSPENSION_KEY = 'papo.suspensao';
+/** Guarda a suspensão recebida ao vivo (o servidor desconectou esta aba) para mostrar a tela logo depois. */
+export function rememberSuspension(ban) {
+  try { sessionStorage.setItem(SUSPENSION_KEY, JSON.stringify(ban)); } catch { /* armazenamento indisponível */ }
+}
+/** A suspensão guardada, se ainda estiver valendo (temporárias expiram sozinhas). Lê uma vez só. */
+export function takeSuspension() {
+  try {
+    const raw = sessionStorage.getItem(SUSPENSION_KEY);
+    sessionStorage.removeItem(SUSPENSION_KEY);
+    const ban = raw && JSON.parse(raw);
+    if (!ban || typeof ban.reason !== 'string') return null;
+    if (!ban.permanent && !(Number(ban.until) > Date.now())) return null;
+    return ban;
+  } catch { return null; }
+}
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+function remaining(ms) {
+  const d = Math.floor(ms / 86400_000);
+  const hh = Math.floor((ms % 86400_000) / 3600_000);
+  if (d >= 1) return hh ? `${plural(d, 'dia', 'dias')} e ${plural(hh, 'hora', 'horas')}` : plural(d, 'dia', 'dias');
+  if (hh >= 1) return plural(hh, 'hora', 'horas');
+  return plural(Math.max(1, Math.ceil(ms / 60_000)), 'minuto', 'minutos');
+}
+
+/**
+ * Tela "Sua conta foi suspensa": motivo, data do banimento, duração e liberação (ou aviso de permanente).
+ * Os dados vêm do servidor (login recusado com { ban } ou desconexão ao vivo); a tela não decide nada sozinha:
+ * quando a suspensão temporária termina, o servidor volta a aceitar o login normalmente.
+ */
+export function renderSuspended(root, ban, onBack) {
+  clear(root);
+  const until = Number(ban.until) || 0;
+  const left = h('p', { class: 'suspended-left', attrs: { 'aria-live': 'polite' } });
+  const back = h('button', { class: 'btn primary block', type: 'button', text: 'Entrar com outra conta', attrs: { 'data-testid': 'suspended-back' }, on: { click: () => { clearInterval(timer); onBack(); } } });
+  const row = (k, val, id) => h('div', { class: 'suspended-row' }, h('dt', { text: k }), h('dd', { text: val, attrs: { 'data-testid': id } }));
+  const card = h('div', { class: 'auth-card suspended-card', attrs: { role: 'alert', 'data-testid': 'suspended' } },
+    brand(),
+    h('div', { class: 'suspended-icon' }, icon('lock', 28)),
+    h('h1', { text: 'Sua conta foi suspensa' }),
+    h('p', { class: 'muted center', text: ban.permanent
+      ? 'A administração do Papo suspendeu esta conta de forma permanente.'
+      : 'A administração do Papo suspendeu esta conta temporariamente. Enquanto a suspensão durar, não é possível entrar.' }),
+    h('dl', { class: 'suspended-info' },
+      row('Motivo', ban.reason, 'suspended-reason'),
+      row('Data da suspensão', fmtFull(Number(ban.createdAt)), 'suspended-date'),
+      row('Duração', ban.permanent ? 'Permanente' : plural(Number(ban.days), 'dia', 'dias'), 'suspended-duration'),
+      row('Liberação', ban.permanent ? 'Sem data de liberação: a suspensão é permanente.' : fmtFull(until), 'suspended-until')),
+    ban.permanent ? null : left,
+    h('p', { class: 'muted small center', text: ban.permanent
+      ? 'Se você acredita que houve um engano, entre em contato com a administração do Papo informando o seu nome de usuário.'
+      : 'A conta volta a funcionar sozinha na data de liberação: é só entrar de novo. Se você acredita que houve um engano, entre em contato com a administração do Papo.' }),
+    back,
+    legal());
+  const tick = () => {
+    if (ban.permanent) return;
+    const ms = until - Date.now();
+    if (ms <= 0) {
+      left.textContent = 'A suspensão terminou. Você já pode entrar de novo.';
+      back.textContent = 'Entrar';
+      clearInterval(timer);
+      return;
+    }
+    left.textContent = `Faltam ${remaining(ms)} para a liberação.`;
+  };
+  const timer = setInterval(() => { if (!card.isConnected) clearInterval(timer); else tick(); }, 30_000);
+  tick();
+  root.append(h('div', { class: 'auth-screen' }, h('div', { class: 'auth-bg', attrs: { 'aria-hidden': 'true' } }), card));
 }

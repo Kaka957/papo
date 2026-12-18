@@ -29,3 +29,6 @@ form button[type=submit] { width: 100%; margin-top: 10px; }
 .msg.ok { color: #2bb673; }
 .row { display: flex; gap: 10px; justify-content: center; margin: 16px 0 4px; flex-wrap: wrap; }
 [hidden] { display: none !important; }
+.spinner { width: 34px; height: 34px; margin: 18px auto 10px; border-radius: 50%; border: 3px solid rgba(107, 98, 246, .25); border-top-color: #6b62f6; animation: spin .9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }

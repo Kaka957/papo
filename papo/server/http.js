@@ -217,4 +217,5 @@ export const limiters = {
   social: new RateLimiter(30, 60_000),
   userSearch: new RateLimiter(30, 60_000),
   activity: new RateLimiter(40, 60_000), // atividade (Rich Presence): troca de música/jogo, com folga
+  admin: new RateLimiter(120, 15 * 60_000), // alterações feitas pelo painel de administração
 };

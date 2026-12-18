@@ -80,6 +80,11 @@ export async function loadSession(req, res) {
   }
   const user = await get('SELECT * FROM users WHERE id = ?', s.user_id);
   if (!user) return null;
+  // Conta suspensa: a sessão deixa de valer (as sessões já são apagadas ao suspender; isto cobre qualquer corrida).
+  if (Number(user.banned_until) > t) {
+    await run('DELETE FROM sessions WHERE user_id = ?', user.id);
+    return null;
+  }
   if (t - s.last_seen > 86400_000 && res) {
     const maxAge = config.sessionDays * 86400;
     await run('UPDATE sessions SET last_seen = ?, expires_at = ? WHERE token_hash = ?', t, t + maxAge * 1000, hash);

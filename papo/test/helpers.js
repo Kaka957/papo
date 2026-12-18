@@ -89,7 +89,7 @@ export class Client {
   constructor(base, name = 'cliente') {
     this.base = base;
     this.name = name;
-    this.cookie = '';
+    this.jar = new Map(); // cookies como um navegador: sessão e aparelho ficam lado a lado
     this.csrf = '';
     this.me = null;
     this.events = [];
@@ -98,6 +98,13 @@ export class Client {
     this._sse = null;
     // Cada cliente tem o seu próprio IP (como computadores diferentes). Só vale com TRUST_PROXY=1.
     this.ip = '10.' + ((ipCounter >> 16) & 255) + '.' + ((ipCounter >> 8) & 255) + '.' + (ipCounter++ & 255);
+  }
+
+  /** Cabeçalho Cookie (todos os cookies guardados). Atribuir '' apaga todos; atribuir "k=v" guarda esse cookie. */
+  get cookie() { return [...this.jar].map(([k, v]) => `${k}=${v}`).join('; '); }
+  set cookie(val) {
+    if (!val) { this.jar.clear(); return; }
+    for (const part of String(val).split(/;\s*/)) { const i = part.indexOf('='); if (i > 0) this.jar.set(part.slice(0, i), part.slice(i + 1)); }
   }
 
   async raw(method, p, { body, headers = {}, rawBody } = {}) {
@@ -112,8 +119,8 @@ export class Client {
     for (const c of set) {
       const [pair] = c.split(';');
       const [k, v] = [pair.slice(0, pair.indexOf('=')), pair.slice(pair.indexOf('=') + 1)];
-      if (/Max-Age=0/i.test(c) || v === '') this.cookie = '';
-      else this.cookie = `${k}=${v}`;
+      if (/Max-Age=0/i.test(c) || v === '') this.jar.delete(k);
+      else this.jar.set(k, v);
     }
     return res;
   }

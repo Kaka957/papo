@@ -10,6 +10,7 @@ const BRAND = '#6b62f6'; // cor padrão do banner e das cores de perfil
 import { go } from './nav.js';
 import * as voice from './voice.js';
 import * as notif from './notifications.js';
+import { renderAdminTab } from './admin.js';
 import { friendState, requestFriend, acceptFriend, removeFriend, blockUser, unblockUser } from './friends.js';
 
 // ===================================================================== cartão de perfil
@@ -220,6 +221,8 @@ export function openUserSettings(tab) {
     ['voz', 'Voz e vídeo', renderVoiceTab, 'mic', 'voz vídeo microfone fone alto-falante saída entrada câmera ruído eco volume teste'],
     ['notificacoes', 'Notificações', renderNotifTab, 'bell', 'notificações avisos push sons som'],
     ['atalhos', 'Atalhos de teclado', renderShortcutsTab, 'keyboard', 'atalhos teclado ctrl'],
+    // Só aparece para administradores; cada rota de administração confere de novo no servidor.
+    ...(S.me.admin ? [['h', 'Administração'], ['admin', 'Painel administrativo', renderAdminTab, 'shield', 'administração admin painel conceder remover plus usuários contas banir banimento suspensão excluir histórico segurança']] : []),
   ];
   const show = (key) => {
     tab = key;
@@ -302,7 +305,10 @@ function renderAccount(root, show) {
         accountField('Nome de exibição', me.displayName, 'Editar', () => show('perfil')),
         accountField('E-mail', emailLabel(me), me.email ? 'Alterar' : 'Adicionar', changeEmail),
         me.email ? accountField('Remover e-mail', 'Apaga o endereço da sua conta (a recuperação de senha por e-mail deixa de funcionar).', 'Remover', removeEmail) : null,
-        accountField('Senha', '••••••••', 'Alterar senha', changePassword))),
+        accountField('Senha', '••••••••', 'Alterar senha', changePassword),
+        accountField('ID da conta', String(me.id), 'Copiar', async () => {
+          try { await navigator.clipboard.writeText(String(me.id)); toast('ID copiado.', 'success'); } catch { toast('Não foi possível copiar. ID: ' + me.id); }
+        }))),
     me.email && !me.emailVerified
       ? h('p', { class: 'muted small', attrs: { 'data-testid': 'email-pending' } },
         'Falta confirmar o e-mail: abra o link que enviamos. ',
@@ -438,28 +444,51 @@ function renderProfileTab(root) {
     h('button', { class: 'btn primary small', type: 'button', text: 'Salvar alterações', attrs: { 'data-testid': 'save-profile' }, on: { click: save } }));
   const dirty = () => { saveBar.classList.toggle('hidden', !Object.keys(draft).length); refresh(); };
 
+  // Escolher (ou arrastar) a imagem: confere tipo e tamanho antes de enviar, mostra o progresso e erros claros.
+  // A imagem vai para o armazenamento permanente do servidor; só entra no perfil ao clicar em "Salvar alterações".
+  const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
   const imagePicker = (field, label, kind, hint) => {
-    const input = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/gif,image/webp', class: 'hidden', attrs: { 'data-testid': field + '-input' } });
-    const status = h('span', { class: 'muted small' });
-    input.addEventListener('change', async () => {
-      const f = input.files[0];
-      input.value = '';
-      if (!f) return;
-      status.textContent = 'Enviando…';
+    const input = h('input', { type: 'file', accept: IMAGE_TYPES.join(','), class: 'hidden', attrs: { 'data-testid': field + '-input' } });
+    const status = h('span', { class: 'muted small', attrs: { 'data-testid': field + '-status', role: 'status' } });
+    const bar = h('div', { class: 'upload-bar hidden' }, h('div', { class: 'upload-bar-fill' }));
+    const removeBtn = h('button', { class: 'btn link small', type: 'button', text: 'Remover', on: { click: () => { draft[field] = null; say('Será removido ao salvar.'); dirty(); paintRemove(); } } });
+    const paintRemove = () => removeBtn.classList.toggle('hidden', !(field in draft ? draft[field] : me[field]));
+    const say = (msg, kindCls = '') => { status.textContent = msg; status.className = ['small', kindCls || 'muted'].join(' '); };
+    let busy = false;
+    const send = async (f) => {
+      if (!f || busy) return;
+      const maxMB = Math.min(S.limits.maxUploadMB, me.plus ? 16 : 8);
+      if (!IMAGE_TYPES.includes(f.type)) return say('Formato não aceito. Use PNG, JPEG, GIF ou WebP.', 'error-text');
+      if (f.size > maxMB * 1048576) return say(`Imagem grande demais (${(f.size / 1048576).toFixed(1)} MB). O máximo é ${maxMB} MB.`, 'error-text');
+      busy = true;
+      bar.classList.remove('hidden');
+      const fill = bar.firstChild;
+      fill.style.width = '0%';
+      say('Enviando… 0%');
       try {
-        const r = await upload(kind, f, (p) => { status.textContent = `Enviando… ${Math.round(p * 100)}%`; });
+        const r = await upload(kind, f, (p) => { fill.style.width = Math.round(p * 100) + '%'; say(`Enviando… ${Math.round(p * 100)}%`); });
         draft[field] = r.id;
-        status.textContent = r.animated ? 'Imagem animada pronta (Papo Plus).' : 'Pronto. Clique em "Salvar alterações".';
+        say(r.animated ? 'Imagem animada pronta (Papo Plus). Clique em "Salvar alterações".' : 'Pronto. Clique em "Salvar alterações".', 'ok-text');
         dirty();
-      } catch (e) { status.textContent = ''; toastError(e); }
-    });
-    return h('div', { class: 'field' },
+        paintRemove();
+      } catch (e) {
+        say(e.status === 0 ? 'Sem conexão com o servidor. Tente de novo.' : e.message || 'Não foi possível enviar a imagem.', 'error-text');
+      } finally { busy = false; bar.classList.add('hidden'); }
+    };
+    input.addEventListener('change', () => { const f = input.files[0]; input.value = ''; send(f); });
+    const wrap = h('div', { class: 'field image-drop' },
       h('span', { class: 'label', text: label }),
       h('div', { class: 'row gap' },
         h('button', { class: 'btn primary small', type: 'button', text: `Alterar ${label.toLowerCase()}`, on: { click: () => input.click() } }),
-        h('button', { class: 'btn link small', type: 'button', text: 'Remover', on: { click: () => { draft[field] = null; status.textContent = 'Será removido ao salvar.'; dirty(); } } }),
-        status, input),
-      h('span', { class: 'help', text: hint }));
+        removeBtn, status, input),
+      bar,
+      h('span', { class: 'help', text: hint + ' Você também pode arrastar a imagem para cá.' }));
+    // Arrastar e soltar um arquivo de imagem sobre o campo.
+    wrap.addEventListener('dragover', (e) => { if ([...e.dataTransfer.types].includes('Files')) { e.preventDefault(); wrap.classList.add('drag'); } });
+    wrap.addEventListener('dragleave', (e) => { if (!wrap.contains(e.relatedTarget)) wrap.classList.remove('drag'); });
+    wrap.addEventListener('drop', (e) => { e.preventDefault(); wrap.classList.remove('drag'); send(e.dataTransfer.files[0]); });
+    paintRemove();
+    return wrap;
   };
 
   const textField = (field, label, value, max, { multiline = false, help = '' } = {}) => {
@@ -485,9 +514,8 @@ function renderProfileTab(root) {
     try {
       const { user } = await PATCH('/api/me', draft);
       setMe(user);
-      for (const k of Object.keys(draft)) delete draft[k];
-      dirty();
-      toast('Perfil salvo.');
+      toast('Perfil salvo.', 'success');
+      clear(root); renderProfileTab(root); // recomeça do perfil salvo (sem rascunho e sem avisos antigos)
     } catch (e) { toastError(e); }
   }
 
@@ -596,12 +624,14 @@ function renderActivityTab(root) {
 
     // ---------------- detecção automática
     native ? section('Detecção automática',
-      toggleRow('Detectar jogos e músicas automaticamente', 'Desligado por padrão. Ligado, o Papo confere quais programas estão abertos e o que está tocando nos controles de mídia do Windows — tudo neste computador. Só o nome do jogo ou da música é compartilhado.', p.auto, (v) => setPrefs({ auto: v }), { testid: 'activity-auto' }),
+      toggleRow('Detectar jogos, músicas e aplicativos automaticamente', 'Ligado por padrão (você pode desligar quando quiser). O Papo confere quais programas estão abertos e o que está tocando nos controles de mídia do Windows — tudo neste computador. Só o nome do jogo, da música ou do aplicativo reconhecido é compartilhado.', p.auto, (v) => setPrefs({ auto: v }), { testid: 'activity-auto' }),
       h('div', { class: ['toggle-group', !p.auto && 'disabled'] },
         toggleRow('Jogos', 'Reconhece jogos conhecidos e os que você adicionar abaixo.', p.games, (v) => setPrefs({ games: v }), { disabled: !p.auto }),
         toggleRow('Música', 'Spotify, Apple Music, Media Player, Deezer, TIDAL e outros apps de música.', p.music, (v) => setPrefs({ music: v }), { disabled: !p.auto }),
         toggleRow('Mostrar o nome da música e do artista', 'Desligado, aparece só "Ouvindo música no Spotify".', p.musicDetails, (v) => setPrefs({ musicDetails: v }), { disabled: !p.auto || !p.music }),
-        toggleRow('Incluir navegadores e outros aplicativos', 'Ex.: vídeos e músicas tocando no Chrome ou no Edge. Atenção: o título do que está tocando passa a aparecer.', p.musicOthers, (v) => setPrefs({ musicOthers: v }), { disabled: !p.auto || !p.music })),
+        toggleRow('Incluir navegadores e outros aplicativos', 'Ex.: vídeos e músicas tocando no Chrome ou no Edge. Atenção: o título do que está tocando passa a aparecer.', p.musicOthers, (v) => setPrefs({ musicOthers: v }), { disabled: !p.auto || !p.music }),
+        toggleRow('Aplicativos', 'Programas reconhecidos abertos, como VS Code, Blender, Photoshop ou OBS ("Programando no Visual Studio Code", "Usando Blender"). O título das janelas nunca é lido.', p.apps, (v) => setPrefs({ apps: v }), { disabled: !p.auto, testid: 'activity-apps' }),
+        toggleRow('Mostrar imagens', 'Capa oficial do jogo (para jogos do catálogo do Papo), ícone do programa e capa do álbum que está tocando. Desligado, aparece só um ícone do Papo.', p.images, (v) => setPrefs({ images: v }), { disabled: !p.auto, testid: 'activity-images' })),
       p.auto ? h('div', { class: 'activity-now-box' },
         h('div', { class: 'label', text: 'Detectado agora neste computador' }),
         det.error ? h('p', { class: 'form-error', text: det.error }) : null,
@@ -622,9 +652,10 @@ function renderActivityTab(root) {
     section('Como funciona',
       h('ul', { class: 'plain-list' },
         h('li', { text: 'Sua atividade não é guardada no banco de dados: ela some quando você fecha o app ou a aba que a enviou.' }),
-        h('li', { text: 'A lista de programas abertos nunca sai do seu computador; só o nome do jogo reconhecido ou da música é enviado.' }),
+        h('li', { text: 'A lista de programas abertos nunca sai do seu computador; só o nome do jogo, da música ou do aplicativo reconhecido é enviado (e, se você deixar, o ícone do programa ou a capa do álbum).' }),
+        h('li', { text: 'As capas de jogos são as imagens oficiais das lojas, buscadas pelo servidor do Papo só para jogos conferidos no catálogo. Jogo fora do catálogo aparece com o ícone do próprio programa.' }),
         h('li', { text: 'No modo Invisível, ninguém vê sua atividade. Pessoas bloqueadas e quem não divide servidor ou amizade com você também não.' }),
-        h('li', { text: 'Estas escolhas valem para este aparelho (cada computador ou navegador tem as suas).' }))));
+        h('li', { text: 'A detecção automática liga e desliga por aparelho; as outras escolhas valem para a sua conta em todos os aparelhos.' }))));
   };
   draw();
   const offs = [on('activity-local', () => { if (box.isConnected) draw(); else offs.forEach((f) => f()); }),
@@ -663,29 +694,46 @@ async function openAddGame() {
 }
 
 // --------------------------------------------------------------------- Papo Plus
+// Tudo aqui vem do servidor (GET /api/me/plus): estado, prazo, benefícios com os limites reais e o histórico.
+const PERK_ICONS = { badge: 'star', nameColor: 'palette', emojis: 'smile', messages: 'message', uploads: 'upload', animated: 'image', screen: 'screen' };
 function renderPlusTab(root) {
-  const me = S.me;
-  const active = me.plus;
-  root.append(section('Papo Plus',
-    h('div', { class: ['plus-hero', active && 'active'] },
+  const box = h('div', { attrs: { 'data-testid': 'plus-page' } }, h('p', { class: 'muted', text: 'Carregando…' }));
+  root.append(box);
+  GET('/api/me/plus').then((d) => { if (box.isConnected) drawPlus(box, d); })
+    .catch((e) => { if (box.isConnected) clear(box).append(h('p', { class: 'form-error', text: e.message })); });
+}
+function drawPlus(box, { status: p, perks, limits, history }) {
+  const lead = p.permanent ? 'Seu Papo Plus é permanente.'
+    : p.active ? `Válido até ${fmtLongDate(p.until)} — ${p.daysLeft === 1 ? 'falta 1 dia' : `faltam ${p.daysLeft} dias`}.`
+      : p.expired ? `Seu Plus terminou em ${fmtLongDate(p.until)}. Os benefícios voltam assim que ele for renovado.`
+        : 'O plano do Papo para quem quer ir além: mais espaço, mais cor e tela em Full HD.';
+  clear(box).append(section('Papo Plus',
+    h('div', { class: ['plus-hero', p.active && 'active'], attrs: { 'data-testid': 'plus-status', 'data-active': String(p.active) } },
       h('div', { class: 'plus-hero-icon' }, icon('star', 40)),
       h('div', {},
-        h('h3', { text: active ? 'Seu Papo Plus está ativo' : 'Papo Plus' }),
-        h('p', { text: active ? `Válido até ${fmtLongDate(me.plusUntil)}.` : 'Recursos extras para quem quer mais.' }))),
-    h('ul', { class: 'plus-perks' },
-      perk('Selo Plus', 'Um selo ao lado do seu nome e no seu perfil.'),
-      perk('Cor do nome', 'Escolha a cor do seu nome nas conversas.'),
-      perk('Emojis extras', `Pacote exclusivo com ${S.plusEmojis.length} emojis, incluindo animados.`),
-      perk('Mensagens maiores', `Até ${active ? S.limits.maxMessage : 4000} caracteres por mensagem (grátis: 2000).`),
-      perk('Arquivos maiores', `Envios de até ${active ? S.limits.maxUploadMB : 50} MB (grátis: 8 MB).`),
-      perk('Avatar e banner animados', 'Use GIF, PNG ou WebP animados no perfil.'),
-      perk('Compartilhamento de tela em Full HD', '1080p a 60 quadros por segundo (grátis: 720p a 30).')),
+        h('h3', { text: p.active ? 'Seu Papo Plus está ativo' : p.expired ? 'Seu Papo Plus venceu' : 'Conheça o Papo Plus' }),
+        h('p', { text: lead }))),
+    h('h4', { text: p.active ? 'O que você tem agora' : 'O que o Plus libera' }),
+    h('ul', { class: 'plus-perks', attrs: { 'data-testid': 'plus-perks' } }, perks.map((x) => h('li', {},
+      h('span', { class: ['plus-perk-icon', p.active && 'on'] }, icon(PERK_ICONS[x.key] || 'check', 18)),
+      h('div', {}, h('strong', { text: x.title }), h('span', { class: 'muted', text: ' — ' + x.text }))))),
+    h('h4', { text: 'Seus limites agora' }),
+    h('div', { class: 'plus-limits' },
+      limitCard('Mensagem', `${limits.maxMessage.toLocaleString('pt-BR')} caracteres`),
+      limitCard('Arquivo', `${limits.maxUploadMB} MB`),
+      limitCard('Tela', `${limits.screen.height}p · ${limits.screen.fps} fps`)),
+    h('h4', { text: 'Como conseguir' }),
     h('div', { class: 'info-box' },
-      h('strong', { text: 'Como conseguir? ' }),
-      'O Papo Plus é concedido pela administração deste site. Não existe pagamento dentro do aplicativo. ',
-      'Fale com quem administra o Papo.')));
+      'O Papo Plus é concedido pela administração do Papo — ainda não existe pagamento dentro do aplicativo. ',
+      'Para pedir, fale com quem administra o Papo e informe o seu ID de conta: ',
+      h('strong', { text: String(S.me.id) }), '.'),
+    history.length ? h('h4', { text: 'Histórico' }) : null,
+    history.length ? h('ol', { class: 'admin-history' }, history.map((g) => h('li', {},
+      h('strong', { text: { grant: 'Concedido', extend: 'Estendido', set: 'Prazo alterado', revoke: 'Removido' }[g.action] || g.action }),
+      g.action === 'revoke' ? null : h('span', { text: ` — até ${g.until >= 253402300799000 ? 'sem data de término' : fmtLongDate(g.until)}` }),
+      h('span', { class: 'muted small', text: ' · ' + fmtLongDate(g.createdAt) })))) : null));
 }
-function perk(title, text) { return h('li', {}, icon('check', 18, 'green'), h('div', {}, h('strong', { text: title }), h('span', { class: 'muted', text: ' — ' + text }))); }
+function limitCard(label, value) { return h('div', { class: 'plus-limit' }, h('span', { class: 'muted small', text: label }), h('strong', { text: value })); }
 
 // --------------------------------------------------------------------- Voz e vídeo
 function renderVoiceTab(root) {

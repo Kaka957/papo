@@ -11,15 +11,19 @@ describe('banco PostgreSQL', () => {
   test('esquema versionado: tabelas, índices, chaves estrangeiras e restrições existem', async () => {
     const tables = (await app.db.all("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'")).map((r) => r.table_name);
     for (const t of ['users', 'sessions', 'servers', 'members', 'bans', 'invites', 'categories', 'channels', 'dm_members', 'dm_pairs', 'messages', 'uploads',
-      'reactions', 'mentions', 'read_states', 'access_logs', 'reports', 'friendships', 'blocks', 'email_tokens', 'push_subscriptions', 'schema_migrations']) {
+      'reactions', 'mentions', 'read_states', 'access_logs', 'reports', 'friendships', 'blocks', 'email_tokens', 'push_subscriptions', 'schema_migrations',
+      'file_objects', 'file_chunks', 'plus_grants',
+      'account_bans', 'admin_actions', 'app_meta', 'device_links', 'ip_signals', 'security_events']) {
       assert.ok(tables.includes(t), 'falta a tabela ' + t);
     }
     const idx = (await app.db.all("SELECT indexname FROM pg_indexes WHERE schemaname = 'public'")).map((r) => r.indexname);
-    for (const i of ['messages_channel', 'messages_search', 'members_user', 'mentions_user', 'uploads_message', 'sessions_user', 'users_email_verified']) assert.ok(idx.includes(i), i);
+    for (const i of ['messages_channel', 'messages_search', 'members_user', 'mentions_user', 'uploads_message', 'sessions_user', 'users_email_verified', 'plus_grants_user', 'users_plus_until']) assert.ok(idx.includes(i), i);
+    const cols = (await app.db.all("SELECT column_name FROM information_schema.columns WHERE table_name = 'users'")).map((r) => r.column_name);
+    assert.ok(cols.includes('is_admin'), 'falta users.is_admin');
     const fks = await app.db.get("SELECT COUNT(*) AS c FROM information_schema.table_constraints WHERE constraint_type = 'FOREIGN KEY' AND table_schema = 'public'");
     assert.ok(fks.c >= 25, 'chaves estrangeiras: ' + fks.c);
     const v = await app.db.all('SELECT version, file FROM schema_migrations ORDER BY version');
-    assert.deepEqual(v.map((x) => x.version), ['001', '002', '003', '004', '005']);
+    assert.deepEqual(v.map((x) => x.version), ['001', '002', '003', '004', '005', '006', '007']);
     assert.equal((await app.db.get('SHOW server_encoding')).server_encoding.toUpperCase(), 'UTF8');
   });
 

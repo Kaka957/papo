@@ -6,7 +6,8 @@ export function setConnId(id) { connId = id || ''; }
 export function getConnId() { return connId; }
 
 export class ApiError extends Error {
-  constructor(message, status) { super(message); this.status = status; }
+  /** data: o corpo JSON da resposta de erro (ex.: { ban } quando a conta está suspensa). */
+  constructor(message, status, data = null) { super(message); this.status = status; this.data = data; }
 }
 
 let onUnauthorized = () => {};
@@ -34,9 +35,20 @@ export async function api(method, path, body) {
   }
   if (!res.ok) {
     if (res.status === 401 && !path.startsWith('/api/auth/')) onUnauthorized();
-    throw new ApiError(data?.error || `Erro ${res.status}`, res.status);
+    throw new ApiError(data?.error || `Erro ${res.status}`, res.status, data);
   }
   return data;
+}
+
+/** POST que sobrevive ao fechamento da página (ex.: sair da chamada ao fechar a janela). Não espera resposta. */
+export function beacon(path, body = {}) {
+  try {
+    fetch(path, {
+      method: 'POST', keepalive: true, credentials: 'same-origin',
+      headers: { 'X-Papo': '1', 'X-CSRF-Token': csrf, 'Content-Type': 'application/json', ...(connId ? { 'X-Papo-Conn': connId } : {}) },
+      body: JSON.stringify(body),
+    }).catch(() => {});
+  } catch { /* página já fechando */ }
 }
 
 export const GET = (p) => api('GET', p);

@@ -2,6 +2,7 @@
 import { S, emit, putUser, findChannel, nameOf } from './state.js';
 import { setConnId } from './api.js';
 import { toast } from './ui.js';
+import { rememberSuspension } from './auth.js';
 import { sounds } from './sounds.js';
 import { plainText } from './markdown.js';
 import * as chat from './chat.js';
@@ -25,6 +26,7 @@ export function connect({ reconnect }) {
     let msg;
     try { msg = JSON.parse(ev.data); } catch { return; }
     if (msg.t === 'hello') return hello(msg.d);
+    if (msg.t === 'session_end') return endSession(msg.d || {}); // vale mesmo antes de o app terminar de carregar
     if (!ready) buffer.push(msg); else dispatch(msg);
   };
   es.onopen = () => { clearTimeout(offlineTimer); document.body.classList.remove('offline'); };
@@ -39,6 +41,16 @@ export function connect({ reconnect }) {
       }).catch(() => setTimeout(() => connect({ reconnect: onReconnect }), 3000));
     }
   };
+}
+
+/**
+ * O servidor encerrou a sessão: saiu em outro lugar, conta suspensa ou conta excluída.
+ * Suspensa: a tela "Sua conta foi suspensa" aparece logo em seguida, com os dados enviados pelo servidor.
+ */
+function endSession(d) {
+  try { es?.close(); } catch { /* já fechada */ }
+  if (d.reason === 'suspended' && d.ban) rememberSuspension(d.ban);
+  location.href = d.reason === 'deleted' ? '/entrar?conta=excluida' : '/entrar';
 }
 
 export function markReady() {
@@ -217,7 +229,6 @@ function dispatch({ t, d }) {
     case 'call_ring': if (d.from) putUser(d.from); voice.onCallRing(d); break;
     case 'call_cancel': voice.onCallCancel(d); break;
     case 'call_declined': voice.onCallDeclined(d); break;
-    case 'session_end': location.href = '/entrar'; break;
     default: break;
   }
 }

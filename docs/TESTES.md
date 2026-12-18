@@ -1,14 +1,15 @@
 # Testes: o que existe, como rodar e o que cobre
 
-Resultados da última execução completa (2026-12-08, Windows 10, Node 24, i7-4770 / 15 GB):
+Resultados da última execução completa (2026-12-18, segunda etapa, Windows 10, Node 24, i7-4770 / 15 GB):
 
 | Conjunto | Comando | Resultado |
 |---|---|---|
-| Servidor (API, segurança, banco, migração, tempo real, S3, e-mail) | `cd papo && npm test` | **76/76** em PostgreSQL nativo (v19, embutido) e **76/76** em PGlite (`TEST_DB=pglite`) |
-| Navegador real: amigos, bloqueio, recuperação de senha | `cd papo && npm run test:e2e` | 13/13 |
-| Navegador real: chamada com áudio e vídeo (2 navegadores) | idem | 4/4 |
-| Desktop: validação de endereço | `npm test` (raiz) | 6/6 |
-| Desktop em Electron real (dev **e** `Papo.exe` empacotado) | `npm run test:e2e` (raiz) | 8/8 |
+| Servidor (API, segurança, banco, migrações, tempo real, S3, e-mail, arquivos no banco, Plus/administração, **moderação**, **Rich Presence com imagens**) | `cd papo && npm test` | **114/114** em PostgreSQL nativo (embutido) |
+| Navegador real (Chrome): 10 roteiros — amigos, layout/celular, social, mensagens, perfil (avatar/banner), chamada com áudio/vídeo/tela, palco da chamada, Papo Plus e administração, **moderação (painel, banimento ao vivo, tela de suspensão, retirada, permanente, cargo, exclusão com duas confirmações, histórico, tamanhos de janela)**, **capas de atividade** | `cd papo && npm run test:e2e` | **194/194** verificações |
+| Desktop: escolha do servidor (sem tela de endereço; endereço antigo ignorado) + detector de atividade (jogos, aplicativos, música, ícones, capas) | `npm test` (raiz) | 18/18 |
+| Desktop em Electron real: abre direto o servidor oficial (sem tela de endereço), endereço salvo por versão antiga ignorado e apagado, servidor "dormindo", offline com "Tentar de novo" | `npm run test:e2e` (raiz) | 13/13 (código-fonte) e 13/13 (`Papo.exe` 2.1.0 empacotado, `PAPO_EXE=…`) |
+| Desktop: compartilhar tela (seletor, tela inteira, janela, cancelar) + maximizar/restaurar/redimensionar durante a chamada | `npm run test:e2e:tela` (raiz) | 15/15 |
+| Desktop: atividade automática — **ligada por padrão**, jogo com capa oficial e ícone do programa, aplicativo, **música real numa sessão de mídia do Windows com a capa do álbum**, "Aplicativos"/"Mostrar imagens", escolha salva respeitada | `npm run test:e2e:atividade` (raiz; usa o Chrome para a música) | 22/22 |
 | Carga local | `cd papo && npm run carga -- --users 500 --room 50 --seconds 30 --rate 0.1` | veja [ARQUITETURA.md](ARQUITETURA.md) |
 
 Os testes do servidor sobem um PostgreSQL **real** (embutido, descartável) e o Papo numa porta aleatória, com **clientes independentes**
@@ -28,6 +29,12 @@ contra um PostgreSQL de homologação.
 - **Banco:** migrations (idempotência e checksum), transações com retry, busca de texto, UTF-8 obrigatório.
 - **Migração SQLite → PostgreSQL:** base legada sintética com 3.000+ mensagens: contagem e checksum por tabela, senhas e sessões preservadas, Plus preservado, sequências de ids continuam, dry-run sem efeito, recusa de destino não vazio.
 - **Tempo real:** eventos entre dois clientes, reconexão e re-sincronização.
+- **Arquivos no PostgreSQL (`STORAGE=db`):** avatar/banner continuam depois de apagar a pasta de dados (como o disco do Render), em outra sessão; troca gera endereço novo e apaga o antigo; arquivo em vários pedaços com `Range`; imagem perdida volta ao padrão e avisa quem está online.
+- **Papo Plus e administração:** só administradores (404 para os outros, CSRF obrigatório), conceder/estender/definir data/permanente/remover com histórico, **expiração automática (benefícios e limites voltam ao normal, filtro "expirados")**, regras de validação, aviso na hora para a pessoa, sem escalada de privilégio pelo app.
+- **Moderação (`moderation.test.js`):** proprietário reconhecido e protegido; hierarquia (administrador não mexe no proprietário nem em outros administradores; tentativas negadas registradas); motivo obrigatório e duração válida; banir desconecta na hora (com os dados da suspensão), revoga sessões em todos os aparelhos, apaga as inscrições de push e recusa o login com os dados da tela de suspensão; permanente, retirada manual e **expiração automática**; sessão que escapou por corrida não vale; aparelho de conta banida não cria contas (contas existentes ainda entram nele); mesmo IP só gera alerta; limite por aparelho; exclusão definitiva sem órfãos (contagem tabela a tabela, bytes da imagem apagados) e histórico sem dados pessoais; histórico sem rota de alteração.
+- **Rich Presence com imagens (`activityArt.test.js`):** capa só para jogos do catálogo (nome exato normalizado, nada de "parecido"), o aparelho não escolhe a capa, cache do CDN, lista fechada de IDs (não é proxy aberto), resposta que não é imagem descartada, só logado; imagem enviada conferida por tipo/tamanho/assinatura, endereço por hash, liberada da memória quando não é mais usada.
+- **Chamadas (sinalização):** recarregar a página no meio da chamada (sessão nova manda os outros refazerem a conexão; mesma sessão não derruba ninguém), STUN padrão.
+- **Estrutura por membro:** canal privado não vaza no `server_update`; permissões por pessoa em canais.
 
 ## O que foi verificado fora da suíte (uma vez, manualmente)
 
@@ -44,8 +51,10 @@ contra um PostgreSQL de homologação.
 | `pg_dump`/`pg_restore` (`backup.sh`, `backup.js` em modo PostgreSQL) | cliente PostgreSQL não instalado aqui |
 | SMTP real, S3 real, DNS/HTTPS reais | exigem credenciais e domínio |
 | Chamada atravessando NAT/firewall (TURN) | os dois navegadores do teste estão na mesma máquina |
-| Compartilhamento de tela em teste automático | exige seleção de tela; só testado manualmente em versões anteriores |
 | Atualização automática do desktop | precisa de duas versões publicadas num servidor https |
+| Painel e banimentos no servidor oficial | o servidor oficial ainda roda a versão antiga (nada foi publicado); tudo foi testado contra servidores locais |
+| Capas reais da Steam pelo servidor | os testes usam uma "loja" falsa local; os 59 IDs e as 59 imagens do CDN real foram conferidos uma vez, à mão (API pública da loja + download do `header.jpg`) |
+| Leitura de capa de álbum do Spotify/Media Player | testada de verdade com uma sessão de mídia do Chrome (Media Session); outros apps publicam pela mesma API do Windows, mas não foram abertos aqui |
 | Carga com milhares de conexões, banco em outra máquina, vários dias de uso | fora do alcance de uma máquina de desenvolvimento |
 | Teste de penetração independente | não substituível por testes do próprio autor |
 | Celular / Safari / Firefox | só Chrome/Edge (Chromium) foi usado |

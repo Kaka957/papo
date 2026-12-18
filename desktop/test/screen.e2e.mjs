@@ -43,6 +43,8 @@ try {
   delete env.PAPO_APP_URL;
   app = await electron.launch({ executablePath: EXE, args: ['--use-fake-device-for-media-stream', ROOT, `--user-data-dir=${path.join(tmp, 'perfil')}`], env });
   const a = await app.firstWindow();
+  // O app abre primeiro a tela local "Conectando…" e só então o servidor do Papo.
+  await a.waitForURL((u) => u.href.startsWith(BASE), { timeout: 30000 });
   await a.waitForLoadState('domcontentloaded');
   const sfx = Date.now().toString(36).slice(-5);
   const setup = await a.evaluate(async (s) => {
@@ -133,6 +135,26 @@ try {
   await pw.waitForEvent('close', { timeout: 10000 }).catch(() => {});
   const s2 = await framesFrom(before + 5);
   check('uma janela específica escolhida chega para a outra pessoa', s2?.videoFrames > before + 5, `janela="${chosen}" quadros=${s2?.videoFrames} ${s2?.frameW}x${s2?.frameH}`);
+
+  // ---------------------------------------------------------------- 4) maximizar e restaurar a janela do app durante a chamada
+  // Os blocos do palco precisam continuar inteiros, dentro da área e na proporção do vídeo (antes quebrava ao maximizar).
+  const stageOk = () => a.evaluate(() => {
+    const body = document.querySelector('.call-stage .stage-body')?.getBoundingClientRect();
+    const tiles = [...document.querySelectorAll('.call-stage .tile')].map((t) => t.getBoundingClientRect());
+    const vids = [...document.querySelectorAll('.call-stage .tile video')];
+    return {
+      w: innerWidth, h: innerHeight, n: tiles.length,
+      inside: !!body && tiles.every((r) => r.left >= body.left - 1 && r.right <= body.right + 1 && r.top >= body.top - 1 && r.bottom <= body.bottom + 1 && r.width > 100),
+      playing: vids.every((v) => !v.paused && v.videoWidth > 0),
+      controls: !!document.querySelector('.call-stage .stage-controls [aria-label="Desconectar"]')?.getBoundingClientRect().height,
+    };
+  });
+  for (const [label, fn] of [['maximizada', (w) => w.maximize()], ['restaurada', (w) => w.unmaximize()], ['pequena (900x600)', (w) => w.setSize(900, 600)], ['maximizada de novo', (w) => w.maximize()]]) {
+    await app.evaluate(({ BrowserWindow }, src) => { const w = BrowserWindow.getAllWindows().find((x) => x.getTitle() === 'Papo'); new Function('w', 'return (' + src + ')(w)')(w); }, fn.toString());
+    await a.waitForTimeout(700);
+    const g = await stageOk();
+    check(`janela ${label}: palco inteiro, vídeos tocando e controles visíveis`, g.n >= 2 && g.inside && g.playing && g.controls, JSON.stringify(g));
+  }
   await a.click('[data-testid="toggle-screen"]');
 } catch (err) {
   check('execução do roteiro', false, err.message.split('\n')[0]);

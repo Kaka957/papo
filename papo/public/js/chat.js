@@ -797,6 +797,8 @@ export const SHORTCUTS = [
     [['@'], 'Mencionar alguém (↑ ↓ e Enter escolhem)'],
   ]],
   ['Chamadas', [
+    [['Ctrl', 'Shift', 'M'], 'Ativar/silenciar o microfone (durante a chamada)'],
+    [['Ctrl', 'Shift', 'D'], 'Ensurdecer / ativar o áudio (durante a chamada)'],
     [['Enter'], 'Num bloco da chamada: destacar / tirar do destaque'],
     [['F'], 'Num bloco com vídeo: tela cheia'],
   ]],

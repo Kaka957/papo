@@ -10,6 +10,7 @@ import {
 } from './http.js';
 import { loadSession, csrfOk, logAccess } from './auth.js';
 import { canSeeUser } from './model.js';
+import { isAdmin } from './plus.js';
 import { serveFile, removeFile } from './uploads.js';
 import { storage } from './storage.js';
 import registerSocial from './routes/social.js';
@@ -19,12 +20,13 @@ import registerMessages from './routes/messages.js';
 import registerVoice from './routes/voice.js';
 import registerPush from './routes/push.js';
 import registerActivity from './routes/activity.js';
+import registerAdmin from './routes/admin.js';
 
 const router = new Router();
 // Verificação de saúde (balanceador, monitoramento, Docker). Não exige login e não revela dados.
 router.get('/api/health', async () => {
   await get('SELECT 1 AS ok');
-  return { ok: true, service: 'papo', uptime: Math.round(process.uptime()) };
+  return { ok: true, service: 'papo', uptime: Math.round(process.uptime()), storage: storage().kind };
 }, { auth: false });
 registerAuth(router);
 registerServers(router);
@@ -33,6 +35,7 @@ registerVoice(router);
 registerPush(router);
 registerSocial(router);
 registerActivity(router);
+registerAdmin(router);
 
 const STATIC_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -116,7 +119,8 @@ async function handleFile(req, res, id, query) {
     allowed = true; // ícones aparecem também em prévias de convite
   } else {
     const owner = await get('SELECT id FROM users WHERE avatar = ? OR banner = ?', id, id);
-    if (owner) allowed = await canSeeUser(uid, owner.id);
+    // Administradores veem a foto e o banner de qualquer conta (para avaliar o perfil no painel); anexos de mensagens não.
+    if (owner) allowed = isAdmin(auth.user) || await canSeeUser(uid, owner.id);
     else allowed = row.owner_id === uid; // ainda não usado: só quem enviou vê a prévia
   }
   if (!allowed) throw new HttpError(404, 'Arquivo não encontrado.');
@@ -185,7 +189,7 @@ async function handler(req, res) {
     if (res.headersSent) { res.destroy(); return; }
     if (e instanceof HttpError) {
       const headers = e.extra?.retryAfter ? { 'Retry-After': String(e.extra.retryAfter) } : {};
-      return sendJson(res, e.status, { error: e.message }, headers);
+      return sendJson(res, e.status, { ...(e.extra?.data || {}), error: e.message }, headers);
     }
     console.error('[erro]', req.method, url.pathname, e);
     return sendJson(res, 500, { error: 'Erro interno. Tente novamente.' });
@@ -224,12 +228,46 @@ export async function sweepUploads(maxAgeMs = 3600_000) {
   return orphans.length;
 }
 
+/**
+ * Avatar, banner ou ícone que aponta para um arquivo que não existe mais no armazenamento (ex.: a pasta local de uma
+ * hospedagem com disco temporário foi apagada) volta ao padrão. Sem isto a imagem ficava quebrada para sempre e a
+ * pessoa não sabia que precisava enviar de novo. Só roda onde a consulta é barata e confiável (banco ou disco local).
+ */
+export async function repairMissingImages() {
+  const kind = storage().kind;
+  if (kind !== 'db' && kind !== 'local') return 0;
+  const refs = (await all(`
+    SELECT avatar AS id FROM users WHERE avatar IS NOT NULL UNION SELECT banner FROM users WHERE banner IS NOT NULL
+    UNION SELECT icon FROM servers WHERE icon IS NOT NULL UNION SELECT banner FROM servers WHERE banner IS NOT NULL`)).map((r) => r.id);
+  const missing = [];
+  for (const id of refs) if (!(await storage().stat(id))) missing.push(id);
+  if (!missing.length) return 0;
+  const m = missing.map(() => '?').join(',');
+  const users = (await all(`SELECT id FROM users WHERE avatar IN (${m}) OR banner IN (${m})`, ...missing, ...missing)).map((r) => r.id);
+  const servers = (await all(`SELECT id FROM servers WHERE icon IN (${m}) OR banner IN (${m})`, ...missing, ...missing)).map((r) => r.id);
+  await run(`UPDATE users SET avatar = NULL, avatar_animated = 0 WHERE avatar IN (${m})`, ...missing);
+  await run(`UPDATE users SET banner = NULL, banner_animated = 0 WHERE banner IN (${m})`, ...missing);
+  await run(`UPDATE servers SET icon = NULL WHERE icon IN (${m})`, ...missing);
+  await run(`UPDATE servers SET banner = NULL WHERE banner IN (${m})`, ...missing);
+  await run(`DELETE FROM uploads WHERE id IN (${m}) AND message_id IS NULL`, ...missing);
+  console.log(`[arquivos] ${missing.length} imagem(ns) de perfil/servidor não existiam mais no armazenamento e voltaram ao padrão.`);
+  const { broadcastUser, broadcastServerUpdate } = await import('./events.js');
+  for (const uid of users) await broadcastUser(uid).catch(() => {});
+  for (const sid of servers) await broadcastServerUpdate(sid).catch(() => {});
+  return missing.length;
+}
+
 async function housekeeping() {
   const t = Date.now();
   await run('DELETE FROM sessions WHERE expires_at < ?', t);
   await run('DELETE FROM access_logs WHERE created_at < ?', t - config.accessLogDays * 86400_000);
   await run('DELETE FROM email_tokens WHERE expires_at < ?', t - 86400_000);
+  // Sinais contra contorno de banimento: só pelo tempo necessário (IP 90 dias, aparelho 1 ano, alertas revisados 180 dias).
+  await run('DELETE FROM ip_signals WHERE last_seen < ?', t - 90 * 86400_000);
+  await run('DELETE FROM device_links WHERE last_seen < ?', t - 365 * 86400_000);
+  await run('DELETE FROM security_events WHERE created_at < ? AND (reviewed_at IS NOT NULL OR created_at < ?)', t - 180 * 86400_000, t - 365 * 86400_000);
   await sweepUploads();
+  await repairMissingImages();
 }
 
 export function createServer() {

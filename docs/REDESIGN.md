@@ -12,6 +12,7 @@ Referência de experiência: Discord. Identidade, textos, ícones e cores: próp
 | 2026-12-11 | Rich Presence: atividade manual + detecção automática no Windows (jogos e música), **desligada por padrão**, com controles de privacidade — **feito** |
 | 2026-12-11 | Pode alterar `main.js` e o preload (incluindo o seletor de compartilhamento de tela), sabendo que exige instalador novo |
 | 2026-12-11 | Corrigir vídeo/tela no backend (`voice.js`) com testes, inclusive quando quem recebe está sem câmera — **feito** |
+| 2026-12-18 | Detecção automática de atividade passa a vir **ligada por padrão** (respeitando quem já desligou), com aplicativos e imagens (capa oficial, ícone do programa, capa do álbum); tela de endereço do servidor removida do app desktop — **feito** |
 | sempre | **Nada vai para produção, deploy, instalador ou release sem autorização explícita.** Mostrar resultados e testes ao fim de cada etapa |
 
 ## Situação das fases

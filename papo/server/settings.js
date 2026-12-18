@@ -18,6 +18,8 @@ const SECTIONS = {
     music: (v) => bool(v, 'Música'),
     musicDetails: (v) => bool(v, 'Detalhes da música'),
     musicOthers: (v) => bool(v, 'Navegadores e outros apps'),
+    apps: (v) => bool(v, 'Aplicativos'),
+    images: (v) => bool(v, 'Imagens da atividade'),
     customGames: (v) => {
       if (!Array.isArray(v) || v.length > 50) bad('Jogos adicionados');
       return v.map((g) => {

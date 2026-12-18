@@ -4,7 +4,7 @@ import * as appearance from './appearance.js'; // tema/escala já na abertura (a
 import { h, clear } from './dom.js';
 import { S, on, putUser } from './state.js';
 import { GET, setCsrf, setUnauthorizedHandler } from './api.js';
-import { renderAuth, logo } from './auth.js';
+import { renderAuth, renderSuspended, takeSuspension, logo } from './auth.js';
 import { buildLayout, renderAll, renderRail, renderSidebar, renderHeader, renderMembers, renderUserPanel, updateTitle, R } from './layout.js';
 import { go, routeFromUrl } from './nav.js';
 import * as chat from './chat.js';
@@ -22,7 +22,9 @@ import { initActivity } from './activity.js';
 const root = document.getElementById('app');
 let started = false;
 
-setUnauthorizedHandler(() => { if (S.me) location.href = '/entrar'; });
+// Sessão perdida: espera um instante antes de ir para o login, porque o aviso do servidor ("conta suspensa",
+// com os dados da tela de suspensão) pode estar chegando pela conexão em tempo real ao mesmo tempo.
+setUnauthorizedHandler(() => { if (S.me) setTimeout(() => { location.href = '/entrar'; }, 800); });
 
 function loading(text = 'Carregando…') {
   clear(root);
@@ -54,6 +56,8 @@ async function boot() {
 
 function showAuth() {
   if (!/^\/(entrar|cadastro)$/.test(location.pathname)) history.replaceState(null, '', '/entrar' + location.search);
+  const ban = takeSuspension(); // a conta acabou de ser suspensa enquanto o app estava aberto
+  if (ban) { renderSuspended(root, ban, () => renderAuth(root, () => { location.href = '/app'; }, 'login')); return; }
   if (new URLSearchParams(location.search).get('conta') === 'excluida') setTimeout(() => toast('Sua conta foi excluída.'), 100);
   renderAuth(root, () => { location.href = '/app'; });
 }
@@ -120,6 +124,7 @@ async function startApp() {
   });
 
   on('navigate', ({ messageId }) => {
+    voice.onNavigate(); // foi para uma conversa: a chamada grande vira acoplada (continua acima da conversa)
     if (S.current.serverId == null) closeDrawers();
     renderAll();
     if (S.current.serverId != null && !S.members.has(S.current.serverId)) loadMembers(S.current.serverId);

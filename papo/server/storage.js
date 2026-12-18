@@ -1,11 +1,12 @@
-// Armazenamento de arquivos enviados. Duas implementações com a mesma interface:
-//  - local: pasta DATA_DIR/uploads (desenvolvimento, ou VPS único com disco persistente)
+// Armazenamento de arquivos enviados. Três implementações com a mesma interface:
+//  - db:    dentro do PostgreSQL (padrão; persiste em qualquer hospedagem, inclusive as de disco temporário)
+//  - local: pasta DATA_DIR/uploads (só com disco persistente: VPS ou volume montado)
 //  - s3:    bucket compatível com S3 (AWS S3, Cloudflare R2, Backblaze B2, MinIO, Wasabi...)
-// O acesso continua passando pelo servidor do Papo (que confere a permissão de cada pessoa);
-// o bucket deve ser PRIVADO — nunca público.
+// O acesso sempre passa pelo servidor do Papo (que confere a permissão de cada pessoa); o bucket S3 deve ser PRIVADO.
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { config, uploadsDir } from './config.js';
 
 const ID_RE = /^[a-f0-9]{32}$/;
@@ -123,10 +124,107 @@ function s3StorageDriver() {
   };
 }
 
+// ---------------------------------------------------------------- PostgreSQL
+// Os bytes ficam no próprio banco, em pedaços de 1 MiB (tabelas file_objects/file_chunks, migration 006).
+// Vantagem: persiste em qualquer hospedagem (inclusive as de disco temporário, como o Render) e entra no backup do
+// banco. Leitura com Range busca só os pedaços necessários, um de cada vez (memória baixa mesmo com vídeos).
+export const DB_CHUNK = 1024 * 1024;
+
+function dbStorageDriver() {
+  let db;
+  const q = async () => (db ??= await import('./db.js'));
+  return {
+    kind: 'db',
+    async init() {
+      await q();
+      await importLocalFiles(this).catch((e) => console.error('[arquivos] importação da pasta local:', e.message));
+    },
+    async put(id, tmpPath, { mime } = {}) {
+      if (!okId(id)) throw new Error('id inválido');
+      const { run, tx } = await q();
+      const size = (await fsp.stat(tmpPath)).size;
+      await tx(async () => {
+        await run('INSERT INTO file_objects (id, size, mime, chunk_size, created_at) VALUES (?,?,?,?,?)',
+          id, size, mime || 'application/octet-stream', DB_CHUNK, Date.now());
+        const fh = await fsp.open(tmpPath, 'r');
+        try {
+          const count = Math.max(1, Math.ceil(size / DB_CHUNK));
+          for (let idx = 0; idx < count; idx++) {
+            const pos = idx * DB_CHUNK;
+            const buf = Buffer.alloc(Math.max(0, Math.min(DB_CHUNK, size - pos)));
+            if (buf.length) await fh.read(buf, 0, buf.length, pos);
+            await run('INSERT INTO file_chunks (file_id, idx, data) VALUES (?,?,?)', id, idx, buf);
+          }
+        } finally { await fh.close(); }
+      });
+      await fsp.rm(tmpPath, { force: true });
+    },
+    async stat(id) {
+      if (!okId(id)) return null;
+      const { get } = await q();
+      const r = await get('SELECT size FROM file_objects WHERE id = ?', id);
+      return r ? { size: Number(r.size) } : null;
+    },
+    async read(id, start, end) {
+      const { get } = await q();
+      const meta = await get('SELECT chunk_size FROM file_objects WHERE id = ?', id);
+      const cs = meta?.chunk_size || DB_CHUNK;
+      const first = Math.floor(start / cs);
+      const last = Math.floor(end / cs);
+      async function* chunks() {
+        for (let idx = first; idx <= last; idx++) {
+          const row = await get('SELECT data FROM file_chunks WHERE file_id = ? AND idx = ?', id, idx);
+          if (!row) throw new Error('pedaço do arquivo ausente');
+          const buf = Buffer.from(row.data);
+          const from = idx === first ? start - idx * cs : 0;
+          const to = idx === last ? end - idx * cs + 1 : buf.length;
+          yield buf.subarray(from, to);
+        }
+      }
+      return Readable.from(chunks(), { objectMode: false });
+    },
+    async remove(id) {
+      if (!okId(id)) return;
+      const { run } = await q();
+      await run('DELETE FROM file_objects WHERE id = ?', id);
+    },
+    async list() {
+      const { all } = await q();
+      return (await all('SELECT id, created_at FROM file_objects')).map((r) => ({ id: r.id, mtimeMs: Number(r.created_at) }));
+    },
+  };
+}
+
+/**
+ * Quem trocou de STORAGE=local para db: copia para o banco os arquivos da pasta local que ainda são usados
+ * (avatar, banner, ícone, anexo) e que o banco não tem. Os originais NÃO são apagados.
+ */
+async function importLocalFiles(drv) {
+  let names;
+  try { names = await fsp.readdir(uploadsDir); } catch { return 0; }
+  names = names.filter(okId);
+  if (!names.length) return 0;
+  const { all } = await import('./db.js');
+  const wanted = new Set((await all(`SELECT u.id FROM uploads u WHERE u.id IN (${names.map(() => '?').join(',')})
+    AND NOT EXISTS (SELECT 1 FROM file_objects f WHERE f.id = u.id)`, ...names)).map((r) => r.id));
+  let n = 0;
+  for (const id of wanted) {
+    const tmp = path.join(config.dataDir, 'tmp', 'imp-' + id);
+    await fsp.mkdir(path.dirname(tmp), { recursive: true });
+    await fsp.copyFile(path.join(uploadsDir, id), tmp);
+    await drv.put(id, tmp);
+    n++;
+  }
+  if (n) console.log(`[arquivos] ${n} arquivo(s) da pasta local copiados para o banco.`);
+  return n;
+}
+
 let driver = null;
 /** Driver ativo. Em testes é possível trocar por um driver em memória com setStorageDriver(). */
 export function storage() {
-  if (!driver) driver = config.storage === 's3' ? s3StorageDriver() : localStorageDriver();
+  if (!driver) {
+    driver = config.storage === 's3' ? s3StorageDriver() : config.storage === 'local' ? localStorageDriver() : dbStorageDriver();
+  }
   return driver;
 }
 export function setStorageDriver(d) { driver = d; }

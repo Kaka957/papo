@@ -5,13 +5,13 @@
 //
 // Só para desenvolvimento: `npm run start:local` sobe o servidor da pasta ./papo (PGlite) e abre nele.
 const { app, BrowserWindow, Menu, Tray, nativeImage, shell, session, desktopCapturer, dialog, ipcMain, net } = require('electron');
-const { spawn } = require('node:child_process');
+const { spawn, execFile } = require('node:child_process');
 const path = require('node:path');
 const net_ = require('node:net');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { fileURLToPath } = require('node:url');
-const { normalizeAppUrl, resolveAppUrl } = require('./desktop/appurl.js');
+const { resolveAppUrl, OFFICIAL_SERVER } = require('./desktop/appurl.js');
 const { setupUpdater } = require('./desktop/updater.js');
 const { ActivityDetector } = require('./desktop/activity.js');
 
@@ -36,15 +36,18 @@ function readJson(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return {}; }
 }
 const bundled = readJson(path.join(__dirname, 'app-config.json'));
-const userConfigFile = () => path.join(app.getPath('userData'), 'config.json');
-function saveUserConfig(patch) {
-  const f = userConfigFile();
-  const next = { ...readJson(f), ...patch };
-  fs.mkdirSync(path.dirname(f), { recursive: true });
-  fs.writeFileSync(f + '.tmp', JSON.stringify(next, null, 2));
-  fs.renameSync(f + '.tmp', f);
+// Versões antigas guardavam um servidor escolhido à mão ("Trocar servidor") em config.json. Essa escolha não vale
+// mais (o app sempre usa o servidor oficial); o arquivo antigo é limpo na abertura para não deixar lixo.
+function forgetOldServerChoice() {
+  const f = path.join(app.getPath('userData'), 'config.json');
+  try {
+    const cfg = readJson(f);
+    if (!('appUrl' in cfg)) return;
+    delete cfg.appUrl;
+    if (Object.keys(cfg).length) fs.writeFileSync(f, JSON.stringify(cfg, null, 2));
+    else fs.rmSync(f, { force: true });
+  } catch { /* sem permissão: ignorar, o endereço antigo já não é lido */ }
 }
-const serverLocked = () => !!bundled.lockServer && !!resolveAppUrl({ bundled }).url;
 
 // ------------------------------------------------------------------ modo do dono (menu Arquivo/Exibir/Ajuda, DevTools)
 // Para as pessoas que instalam o Papo, a janela NÃO tem menu (apertar Alt não mostra nada) e as ferramentas de
@@ -66,7 +69,7 @@ const OWNER = isOwnerMode();
 
 function configuredServer() {
   if (LOCAL_MODE) return { url: appOrigin, source: 'local' };
-  return resolveAppUrl({ env: process.env, user: readJson(userConfigFile()), bundled });
+  return resolveAppUrl({ env: process.env, bundled });
 }
 
 // ------------------------------------------------------------------ páginas locais
@@ -76,26 +79,52 @@ function isLocalPage(url) {
     return path.relative(PAGES_DIR, p).split(path.sep)[0] !== '..' && !path.isAbsolute(path.relative(PAGES_DIR, p));
   } catch { return false; }
 }
-function showSetup() { win?.loadFile(path.join(PAGES_DIR, 'setup.html')); }
-function showOffline(reason) { win?.loadFile(path.join(PAGES_DIR, 'offline.html'), { query: { reason: String(reason || '') } }); }
-function openApp() {
+function showOffline(reason) { connectGen++; win?.loadFile(path.join(PAGES_DIR, 'offline.html'), { query: { reason: String(reason || '') } }); }
+
+// Abrir o Papo: mostra "Conectando…" e confere o servidor antes de abrir. O servidor oficial (plano gratuito do
+// Render) dorme depois de um tempo sem uso e leva até ~1 minuto para acordar: por isso tenta de novo por até
+// CONNECT_WAIT_MS antes de mostrar a tela "sem conexão". Uma tentativa nova cancela a anterior (connectGen).
+const CONNECT_WAIT_MS = Number(process.env.PAPO_CONNECT_WAIT_MS) || 100_000;
+let connectGen = 0;
+async function openApp() {
   if (!win) return;
-  if (!appOrigin) return showSetup();
-  win.loadURL(appOrigin);
+  if (!appOrigin) return showOffline('Endereço do servidor inválido na configuração do aplicativo.');
+  const gen = ++connectGen;
+  const origin = appOrigin;
+  await win.loadFile(path.join(PAGES_DIR, 'loading.html')).catch(() => {});
+  const deadline = Date.now() + CONNECT_WAIT_MS;
+  let last = '';
+  while (gen === connectGen && win) {
+    try {
+      await checkServer(origin, Math.max(3000, Math.min(30_000, deadline - Date.now())));
+      if (gen === connectGen && win) win.loadURL(origin);
+      return;
+    } catch (e) {
+      last = String(e.message || e);
+      if (e.fatal || Date.now() + 2000 >= deadline) break; // respondeu mas não é o Papo, ou acabou o tempo
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  if (gen === connectGen && win) showOffline(last);
 }
 
-/** Confere que no endereço existe mesmo um servidor Papo (usa a pilha de rede do Chromium: certificados do Windows, proxy). */
-async function checkServer(origin) {
+/**
+ * Confere que no endereço existe mesmo um servidor Papo (usa a pilha de rede do Chromium: certificados do Windows, proxy).
+ * Erro com fatal=true: o endereço respondeu, mas não é um Papo (não adianta tentar de novo).
+ * Respostas 5xx (servidor acordando / reiniciando) contam como "ainda não": dá para tentar de novo.
+ */
+async function checkServer(origin, timeout = 8000) {
   let res;
   try {
-    res = await net.fetch(origin + '/api/health', { redirect: 'error', signal: AbortSignal.timeout(8000) });
+    res = await net.fetch(origin + '/api/health', { redirect: 'error', signal: AbortSignal.timeout(timeout) });
   } catch (e) {
     throw new Error(`Não consegui conectar a ${origin} (${String(e.message || e).replace(/^net::/, '').slice(0, 80)}).`);
   }
+  if (res.status >= 500) throw new Error(`O servidor ${origin} ainda não respondeu (erro ${res.status}).`);
   let body = null;
   try { body = await res.json(); } catch { /* não é JSON */ }
   if (!res.ok || !body || body.ok !== true || body.service !== 'papo') {
-    throw new Error(`O endereço ${origin} respondeu, mas não parece ser um servidor do Papo.`);
+    throw Object.assign(new Error(`O endereço ${origin} respondeu, mas não parece ser um servidor do Papo.`), { fatal: true });
   }
 }
 
@@ -106,20 +135,7 @@ function handle(channel, fn) {
     return fn(...args);
   });
 }
-handle('papo:get-state', () => ({ serverUrl: appOrigin || '', locked: serverLocked() || LOCAL_MODE, version: app.getVersion() }));
-handle('papo:save-server', async (input) => {
-  try {
-    if (serverLocked() || LOCAL_MODE) throw new Error('Este aplicativo está fixo em um servidor.');
-    const origin = normalizeAppUrl(input);
-    await checkServer(origin);
-    saveUserConfig({ appUrl: origin });
-    appOrigin = origin;
-    setTimeout(openApp, 400);
-    return { ok: true };
-  } catch (e) {
-    return { ok: false, error: String(e.message || e) };
-  }
-});
+handle('papo:get-state', () => ({ serverUrl: appOrigin || '', version: app.getVersion(), official: OFFICIAL_SERVER }));
 handle('papo:retry', () => { appOrigin = configuredServer().url; openApp(); return { ok: true }; });
 handle('papo:quit', () => { app.quit(); });
 
@@ -131,10 +147,44 @@ ipcMain.on('papo:focus-window', (event) => {
 });
 
 // ------------------------------------------------------------------ atividade automática (Rich Presence)
-// Desligada por padrão: o detector só é criado quando o site do Papo pede (a pessoa ligou em Configurações >
-// Atividades). Só o site do Papo aberto na janela pode configurar ou receber o que foi detectado.
+// O detector só é criado quando o site do Papo pede (Configurações > Atividades: ligada por padrão, e quem desligou
+// continua desligado). Só o site do Papo aberto na janela pode configurar ou receber o que foi detectado.
 let detector = null;
-const getDetector = () => (detector ??= new ActivityDetector({ onChange: sendActivity }));
+const getDetector = () => (detector ??= new ActivityDetector({ onChange: sendActivity, getIcon: exeIcon, processThumb: albumCover }));
+
+const IMG_MAX = 24 * 1024; // o servidor recusa imagens maiores que isso
+/**
+ * Ícone do programa detectado (o mesmo do Explorador de Arquivos), como PNG pequeno. O caminho do executável vem do
+ * próprio Windows (Get-Process); o nome passa por uma validação antes de ir para o PowerShell.
+ */
+function exeIcon(exe) {
+  const base = String(exe || '').replace(/\.exe$/i, '');
+  if (!/^[\w .()+!&'\-]{1,120}$/.test(base)) return Promise.resolve(null);
+  const cmd = `(Get-Process -Name '${base.replace(/'/g, "''")}' -ErrorAction SilentlyContinue | Where-Object { $_.Path } | Select-Object -First 1).Path`;
+  return new Promise((resolve) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { windowsHide: true, timeout: 10_000 }, (err, out) => resolve(err ? '' : String(out).trim()));
+  }).then(async (file) => {
+    if (!file || !/\.exe$/i.test(file) || !fs.existsSync(file)) return null;
+    const img = await app.getFileIcon(file, { size: 'large' });
+    if (img.isEmpty()) return null;
+    const png = img.toPNG();
+    return png.length && png.length <= IMG_MAX ? 'data:image/png;base64,' + png.toString('base64') : null;
+  }).catch(() => null);
+}
+/** Capa do álbum (vem do Windows em tamanho original): reduz para 128 px e JPEG, abaixo do limite do servidor. */
+async function albumCover(buf) {
+  const img = nativeImage.createFromBuffer(buf);
+  if (img.isEmpty()) return null;
+  const { width, height } = img.getSize();
+  if (width < 16 || height < 16) return null;
+  const scale = 128 / Math.max(width, height);
+  const small = scale < 1 ? img.resize({ width: Math.round(width * scale), height: Math.round(height * scale), quality: 'good' }) : img;
+  for (const q of [82, 65, 50]) {
+    const jpg = small.toJPEG(q);
+    if (jpg.length && jpg.length <= IMG_MAX) return 'data:image/jpeg;base64,' + jpg.toString('base64');
+  }
+  return null;
+}
 function sendActivity(state) {
   if (!win || win.isDestroyed() || !appOrigin || originOf(win.webContents.getURL()) !== appOrigin) return;
   win.webContents.send('papo:activity', state);
@@ -146,7 +196,7 @@ function appHandle(channel, fn) {
   });
 }
 appHandle('papo:activity:configure', (opts) => getDetector().configure(opts && typeof opts === 'object' ? opts : {}));
-appHandle('papo:activity:state', () => (detector ? detector.state() : { supported: process.platform === 'win32', enabled: false, game: null, music: null, error: null }));
+appHandle('papo:activity:state', () => (detector ? detector.state() : { supported: process.platform === 'win32', enabled: false, game: null, music: null, app: null, error: null }));
 appHandle('papo:activity:processes', () => getDetector().processNames());
 app.on('will-quit', () => { detector?.dispose(); detector = null; });
 
@@ -304,10 +354,8 @@ function setupTray() {
 function setupMenu() {
   // Pessoas comuns: sem menu nenhum (e sem os atalhos que vêm com ele, como Ctrl+R e zoom por menu).
   if (!OWNER) { Menu.setApplicationMenu(null); return; }
-  const canChange = !serverLocked() && !LOCAL_MODE;
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'Arquivo', submenu: [
-      canChange && { label: 'Trocar servidor…', click: () => showSetup() },
       appOrigin && { label: 'Abrir no navegador', click: () => shell.openExternal(appOrigin) },
       { type: 'separator' },
       { label: 'Sair', role: 'quit' },
@@ -374,6 +422,7 @@ app.whenReady().then(async () => {
       await startLocalServer(port);
       appOrigin = `http://127.0.0.1:${port}`;
     } else {
+      forgetOldServerChoice();
       appOrigin = configuredServer().url;
     }
     setupSession();

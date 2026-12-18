@@ -5,12 +5,11 @@ Não existe banco de dados nem servidor dentro do instalador. Sua conta, amigos,
 
 ## Gerar o .exe
 1. Instale o Node.js 22.13+ (LTS): https://nodejs.org
-2. (Recomendado) defina o endereço do seu servidor antes de gerar:
+2. Gere com `build.bat`. O app já usa o **servidor oficial** (`https://papo-api-u1wu.onrender.com`) sozinho: quem instala só abre,
+   entra e usa. Para embutir outro servidor:
 
        set PAPO_API_URL=https://papo.seudominio.com.br
        build.bat
-
-   Sem `PAPO_API_URL`, o app **pergunta o endereço no primeiro uso** (tela "Conectar ao servidor do Papo").
 3. Em `dist/` saem:
    - `Papo-Setup-<versão>.exe` — instalador (atalho na área de trabalho, desinstalador)
    - `Papo-portatil-<versão>.exe` — um único exe, sem instalar
@@ -21,21 +20,26 @@ Detalhes, assinatura de código e publicação do instalador: **docs/DESKTOP.md*
 
 > Os instaladores gerados **não são assinados**. O Windows SmartScreen mostra "Windows protegeu o computador" até haver um certificado de assinatura de código (veja docs/DESKTOP.md).
 
-## Qual servidor o app abre (ordem de prioridade)
-1. variável de ambiente `PAPO_API_URL` (administrador/testes)
-2. servidor escolhido pela pessoa (tela de primeiro uso ou "Trocar servidor" na tela sem conexão; guardado em `%APPDATA%\Papo\config.json`)
-3. servidor embutido no instalador (`PAPO_API_URL` no momento do build)
+## Qual servidor o app abre
+O app abre direto o **servidor oficial** (`https://papo-api-u1wu.onrender.com`): abrir → entrar → usar. **Não existe tela para digitar
+endereço** (nem no primeiro uso), e um servidor salvo por versões antigas ("Trocar servidor") é ignorado e apagado.
+Só para publicação/testes: servidor embutido no build (`PAPO_API_URL` na hora do build) ou a variável de ambiente `PAPO_API_URL`.
+
+Ao abrir, o app mostra "Conectando ao Papo…" e espera o servidor (o Render gratuito leva até ~1 minuto para acordar). Se não
+conectar, aparece "Não foi possível conectar" com a explicação e o botão **Tentar de novo**.
 
 Por segurança, o endereço precisa ser `https://` (`http://` só é aceito em `localhost`, para testes).
 
 ## Desenvolvimento
-- `npm install` e depois `npm start` — abre o servidor configurado (pergunta se não houver).
+- `npm install` e depois `npm start` — abre o servidor configurado (o oficial, se não houver outro).
 - `npm run start:local` — sobe o servidor da pasta `papo/` neste PC (PGlite, só para desenvolvimento) e abre nele. Não existe em app instalado.
 - `npm test` — testes da validação de endereço.
 - `npm run dist:dir` — empacota sem gerar instaladores (mais rápido).
 
 ## Administração (Papo Plus etc.)
-É feita **no servidor** (onde está o banco de dados), não no app. Veja `papo/LEIAME.md` e `docs/`.
+A permissão é sempre conferida **no servidor**. Contas de administrador (definidas no servidor: `ADMIN_USER_IDS` ou
+`npm run admin -- tornar-admin`) veem **Configurações → Administração** no app (web ou desktop) para conceder e remover o
+Papo Plus. Nenhuma senha ou chave de administração fica no app. Veja `papo/LEIAME.md`, seção 4.
 
 ## Menu do dono (Alt) e ferramentas de desenvolvedor
 Para quem instala o Papo, a janela **não tem menu**: apertar Alt não mostra nada, e F12/Ctrl+Shift+I não abrem nada.
