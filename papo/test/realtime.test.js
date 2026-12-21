@@ -377,6 +377,9 @@ describe('atividade atual (Rich Presence)', () => {
     assert.equal(off.activity, null);
     assert.equal((await B.get(`/api/users/${A.me.id}`)).user.activity, null);
     assert.equal((await A.get(`/api/users/${A.me.id}`)).user.activity.name, 'Xadrez Online');
+    // Só vale o aviso de "online" que vier DEPOIS desta mudança: o de quando A conectou (antes de definir a
+    // atividade) também é "online" e chega de forma assíncrona; aceitá-lo deixava o teste instável.
+    B.events = B.events.filter((e) => !(e.t === 'presence' && e.d.userId === A.me.id));
     await A.patch('/api/me', { presence: 'online' });
     const on = await B.waitFor('presence', (d) => d.userId === A.me.id && d.presence === 'online');
     assert.equal(on.activity.name, 'Xadrez Online');

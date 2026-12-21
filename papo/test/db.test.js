@@ -11,15 +11,20 @@ describe('banco PostgreSQL', () => {
   test('esquema versionado: tabelas, índices, chaves estrangeiras e restrições existem', async () => {
     const tables = (await app.db.all("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'")).map((r) => r.table_name);
     for (const t of ['users', 'sessions', 'servers', 'members', 'bans', 'invites', 'categories', 'channels', 'dm_members', 'dm_pairs', 'messages', 'uploads',
-      'reactions', 'mentions', 'read_states', 'access_logs', 'reports', 'friendships', 'blocks', 'email_tokens', 'push_subscriptions', 'schema_migrations']) {
+      'reactions', 'mentions', 'read_states', 'access_logs', 'reports', 'friendships', 'blocks', 'email_tokens', 'push_subscriptions', 'schema_migrations',
+      'file_objects', 'file_chunks', 'plus_grants',
+      'account_bans', 'admin_actions', 'app_meta', 'device_links', 'ip_signals', 'security_events']) {
       assert.ok(tables.includes(t), 'falta a tabela ' + t);
     }
     const idx = (await app.db.all("SELECT indexname FROM pg_indexes WHERE schemaname = 'public'")).map((r) => r.indexname);
-    for (const i of ['messages_channel', 'messages_search', 'members_user', 'mentions_user', 'uploads_message', 'sessions_user', 'users_email_verified']) assert.ok(idx.includes(i), i);
+    for (const i of ['messages_channel', 'messages_search', 'members_user', 'mentions_user', 'uploads_message', 'sessions_user', 'users_email_verified', 'plus_grants_user', 'users_plus_until']) assert.ok(idx.includes(i), i);
+    const cols = (await app.db.all("SELECT column_name FROM information_schema.columns WHERE table_name = 'users'")).map((r) => r.column_name);
+    assert.ok(cols.includes('is_admin'), 'falta users.is_admin');
+    assert.ok(cols.includes('avatar_frame'), 'falta users.avatar_frame');
     const fks = await app.db.get("SELECT COUNT(*) AS c FROM information_schema.table_constraints WHERE constraint_type = 'FOREIGN KEY' AND table_schema = 'public'");
     assert.ok(fks.c >= 25, 'chaves estrangeiras: ' + fks.c);
     const v = await app.db.all('SELECT version, file FROM schema_migrations ORDER BY version');
-    assert.deepEqual(v.map((x) => x.version), ['001', '002', '003', '004', '005']);
+    assert.deepEqual(v.map((x) => x.version), ['001', '002', '003', '004', '005', '006', '007', '008']);
     assert.equal((await app.db.get('SHOW server_encoding')).server_encoding.toUpperCase(), 'UTF8');
   });
 
@@ -51,6 +56,25 @@ describe('banco PostgreSQL', () => {
     await assert.rejects(app.db.runMigrations(), /foi ALTERADA/);
     await app.db.run("UPDATE schema_migrations SET checksum = ? WHERE version = '001'", original);
     assert.deepEqual(await app.db.runMigrations(), []);
+  });
+
+  test('checksum não depende do fim de linha: banco criado com LF (Linux/Render) ou com CRLF (Windows) é aceito', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const crypto = await import('node:crypto');
+    const { MIGRATIONS_DIR } = await import('../server/migrate.js');
+    const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
+    const original = (await app.db.get("SELECT checksum FROM schema_migrations WHERE version = '001'")).checksum;
+    const lf = fs.readFileSync(path.join(MIGRATIONS_DIR, '001_inicial.sql'), 'utf8').replace(/\r\n/g, '\n');
+    assert.equal(original, sha(lf), 'grava o checksum do conteúdo com LF');
+    for (const variant of [lf, lf.replace(/\n/g, '\r\n')]) {
+      await app.db.run("UPDATE schema_migrations SET checksum = ? WHERE version = '001'", sha(variant));
+      assert.deepEqual(await app.db.runMigrations(), []);
+    }
+    // Uma alteração de verdade continua sendo recusada, com qualquer fim de linha.
+    await app.db.run("UPDATE schema_migrations SET checksum = ? WHERE version = '001'", sha(lf.replace(/\n/g, '\r\n') + '-- editada\r\n'));
+    await assert.rejects(app.db.runMigrations(), /foi ALTERADA/);
+    await app.db.run("UPDATE schema_migrations SET checksum = ? WHERE version = '001'", original);
   });
 
   test('produção recusa subir sem PostgreSQL, sem HTTPS ou com disco local sem aviso', async () => {

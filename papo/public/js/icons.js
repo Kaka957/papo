@@ -36,6 +36,7 @@ export const ICONS = {
   screenOff: { d: SCREEN + SLASH },
   chevronDown: { d: 'M6 9l6 6 6-6' },
   chevronRight: { d: 'M9 6l6 6-6 6' },
+  chevronLeft: { d: 'M15 6l-6 6 6 6' },
   crown: { d: 'M3 8l4 4 5-7 5 7 4-4-2 11H5L3 8z', fill: true },
   shield: { d: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z' },
   bell: { d: 'M6 16v-5a6 6 0 0112 0v5l2 2H4l2-2z M10 20a2 2 0 004 0' },
@@ -43,6 +44,7 @@ export const ICONS = {
   download: { d: 'M12 4v11 M7 10l5 5 5-5 M5 20h14' },
   file: { d: 'M6 3h8l4 4v14H6z M14 3v4h4' },
   expand: { d: 'M4 9V4h5 M20 9V4h-5 M4 15v5h5 M20 15v5h-5' },
+  shrink: { d: 'M9 4v5H4 M15 4v5h5 M9 20v-5H4 M15 20v-5h5' },
   signal: { d: 'M4 20v-4 M9 20v-8 M14 20V8 M19 20V4' },
   check: { d: 'M5 12l5 5 9-10' },
   link: { d: 'M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1 M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1' },
@@ -73,5 +75,6 @@ export const ICONS = {
   palette: { d: 'M12 21a9 9 0 110-18c5 0 9 3.6 9 8 0 2.8-2.2 4-4.5 4H15a2 2 0 00-1.5 3.3A1.6 1.6 0 0112 21z M7.5 11.5h.01 M10 7.5h.01 M14.5 7.5h.01 M17 11h.01', w: 2 },
   keyboard: { d: 'M3 6h18v12H3z M7 10h.01 M11 10h.01 M15 10h.01 M7 14h10' },
   sparkle: { d: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z' },
+  eye: { d: 'M3 12s4-6 9-6 9 6 9 6-4 6-9 6-9-6-9-6z M12 9.5a2.5 2.5 0 100 5 2.5 2.5 0 000-5z' },
   eyeOff: { d: 'M3 3l18 18 M10.6 6.1A9.8 9.8 0 0112 6c5 0 9 6 9 6a17 17 0 01-2.6 3.2 M6.2 7.6C4 9.3 3 12 3 12s4 6 9 6a9 9 0 004.3-1.1 M9.9 9.9a3 3 0 004.2 4.2' },
 };

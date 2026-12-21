@@ -4,7 +4,9 @@ O **Papo** é uma plataforma de comunicação em tempo real: servidores, canais 
 com câmera e compartilhamento de tela, e o **Papo Plus**. Esta pasta (`papo/`) é o **servidor central** (Node.js + PostgreSQL) e o
 **aplicativo web** que ele serve. O app Windows e o site institucional ficam em outras pastas do projeto.
 
-> Nome, logo, cores, ícones, avatares e emojis são próprios do Papo. Ele não usa nada de outros aplicativos e não se conecta a servidores de terceiros.
+> Nome, logo, cores, ícones, avatares e emojis são próprios do Papo. Ele não usa nada de outros aplicativos. A única ligação com
+> serviços de terceiros é o **STUN público** usado nas chamadas (Google/Cloudflare, só para cada aparelho descobrir o próprio endereço
+> público; áudio e vídeo não passam por eles) — troque por um seu ou desligue com `STUN_URLS` (veja `config.env.exemplo`).
 
 ## Mapa do projeto
 
@@ -55,8 +57,10 @@ npm start
 Abra **http://127.0.0.1:3000**, clique em **Criar conta**. Para testar com duas pessoas, abra uma **janela anônima** e crie outra conta.
 Para parar: **Ctrl+C**.
 
-**Onde ficam os dados no desenvolvimento:** sem `DATABASE_URL`, o Papo usa o **PGlite** (um PostgreSQL embutido) em `data/pgdata/`, e os
-arquivos enviados em `data/uploads/`. Isso é **só para desenvolvimento**: em produção o servidor exige PostgreSQL de verdade
+**Onde ficam os dados no desenvolvimento:** sem `DATABASE_URL`, o Papo usa o **PGlite** (um PostgreSQL embutido) em `data/pgdata/`.
+Os arquivos enviados (avatares, banners, anexos) ficam **dentro do banco** (`STORAGE=db`, o padrão; tabelas `file_objects` e
+`file_chunks`), então nada depende do disco do servidor — por isso avatares e banners não somem mais no Render, que apaga o disco
+a cada reinício. Arquivos de versões antigas em `data/uploads/` são copiados para o banco ao iniciar. Isso é **só para desenvolvimento**: em produção o servidor exige PostgreSQL de verdade
 (`DATABASE_URL`) e recusa iniciar sem ele. Para fazer backup do que está em `data/`, copie a pasta com o Papo parado ou use `npm run backup`.
 
 **Usar um PostgreSQL de verdade no desenvolvimento:** defina `DATABASE_URL=postgres://usuario:senha@127.0.0.1:5432/papo`
@@ -101,11 +105,71 @@ diferentes, publique com HTTPS (seção 6).
 | **Exportar meus dados** | Configurações → *Privacidade e dados* → *Baixar meus dados* (JSON). |
 | **Excluir conta** | Configurações → *Minha conta* → *Excluir conta*. Pede a senha e a palavra EXCLUIR. |
 
-## 4. Papo Plus e comandos de administrador
+## 4. Painel administrativo, Papo Plus e comandos de administrador
 
-O Papo Plus **não tem cobrança embutida** e nenhuma cobrança é simulada: ele fica ligado **à conta** e você o concede pelo terminal,
-na pasta `papo/` (funciona com o Papo ligado; a pessoa recebe em até ~15 segundos, sem recarregar). Em produção, rode dentro do
-servidor/contêiner (veja [PUBLICACAO.md](../docs/PUBLICACAO.md#5-depois-de-subir)).
+### Proprietário e administradores
+
+- **Proprietário** (a conta dona do Papo): controle total. Defina com `OWNER_USER_ID=<ID da sua conta>` (no Render: Environment)
+  ou, com terminal, `npm run admin -- tornar-dono <usuario>`. O ID aparece em Configurações → Minha conta. Nenhum administrador
+  consegue banir, excluir ou mudar o cargo da conta proprietária.
+- **Administradores**: nomeados pelo proprietário no painel, por `ADMIN_USER_IDS` ou por `npm run admin -- tornar-admin <usuario>`.
+  Podem conceder Plus, banir e excluir **contas comuns**; não mexem no proprietário nem em outros administradores.
+- Tudo é conferido **no servidor** (`/api/admin/*` responde 404 para quem não é administrador; ações proibidas pela hierarquia
+  respondem 403 e ficam registradas como "negada" no histórico).
+
+**Painel (Configurações → Painel administrativo)**, seções:
+
+| Seção | O que tem |
+| --- | --- |
+| Visão geral | contas, novas na semana, ativas em 24 h, Plus ativos/permanentes/vencendo, banidas, alertas abertos, ações recentes |
+| Usuários | busca (nome, nome de exibição, ID), filtros; ao abrir: perfil (banner, foto, bio, status), data de criação, situação, Plus, histórico de banimentos, contas relacionadas, ações |
+| Papo Plus | explicação e benefícios, contas com Plus (ativo / vencendo / vencido) |
+| Banimentos | ativos ou todos (expirados e retirados), com motivo, datas e quem baniu |
+| Exclusão de contas | busca a conta, mostra os dados e exclui com duas confirmações |
+| Histórico | registro protegido (só leitura) de todas as ações: quem, o quê, em quem, quando, motivo e resultado |
+| Segurança | alertas de possível contorno de banimento, para revisar |
+
+### Banimento (suspensão)
+
+Só existe banimento (não há "expulsar" à parte no painel). Durações: 1, 7 ou 30 dias, número personalizado de dias ou permanente;
+**motivo obrigatório**; o painel mostra um resumo antes de confirmar. Ao banir: a pessoa é desconectada na hora em todos os aparelhos,
+todas as sessões são encerradas, o login passa a ser recusado (conferido no servidor em todo pedido) e ela vê a tela
+**"Sua conta foi suspensa"** com o motivo, a data, a duração e a data de liberação (ou o aviso de permanente). Banimentos
+temporários terminam sozinhos; o painel também retira um banimento a qualquer momento. Pelo terminal:
+`npm run admin -- dessuspender <usuario> [motivo]`.
+
+**Antibanimento (com privacidade):** o aparelho é identificado por um cookie protegido (o banco guarda só um HMAC, nunca o valor);
+um aparelho usado por uma conta banida não cria contas novas enquanto o banimento durar, e cada aparelho cria no máximo
+`REGISTER_LIMIT_PER_DEVICE` contas por dia. O IP é só um **sinal extra**: uma conta nova no mesmo IP de uma conta banida gera
+apenas um alerta para revisão, **nunca bloqueio automático** (IPs são compartilhados por famílias, escolas e operadoras). Os sinais
+são apagados com o tempo (IP: 90 dias; aparelho: 1 ano).
+
+### Exclusão definitiva pelo painel
+
+Mostra os dados da conta, pede o motivo e depois o nome de usuário digitado. Apaga perfil, fotos (também os bytes), mensagens,
+servidores próprios, amizades, Plus, sessões e sinais de aparelho/IP; a pessoa é desconectada. O histórico administrativo passa a
+mostrar só "conta excluída #ID" e o motivo. Registros de acesso e denúncias seguem a retenção legal (Marco Civil), sem o perfil.
+
+### Papo Plus
+
+O Papo Plus **não tem cobrança embutida** e nenhuma cobrança é simulada: ele fica ligado **à conta** e é concedido por um
+administrador — pelo **painel no próprio app** ou pelo terminal. Toda concessão, extensão, mudança de data e remoção fica registrada
+(tabela `plus_grants`: quem fez, quando, prazo anterior e novo, motivo). Quando houver pagamento, ele usará esse mesmo registro
+(`source = 'payment'`).
+
+**Painel no app (Configurações → Painel administrativo → Usuários ou Papo Plus).** Busca por nome ou ID, filtros (com Plus, vencem em 7 dias,
+vencidos), conceder/estender dias, definir a data de término, tornar permanente, remover, motivo e histórico. A pessoa vê a mudança
+na hora. Quem pode usar:
+
+- contas marcadas pelo terminal: `npm run admin -- tornar-admin ana_souza` (e `remover-admin`, `admins`); ou
+- contas listadas em `ADMIN_USER_IDS` (ex.: `ADMIN_USER_IDS=1`) — útil no Render gratuito, que não tem terminal. O ID da conta
+  aparece em Configurações → Minha conta.
+
+A permissão é conferida **no servidor** em cada pedido (`/api/admin/*` responde 404 para quem não é administrador); não existe
+senha, token nem chave de administração no aplicativo.
+
+**Pelo terminal**, na pasta `papo/` (funciona com o Papo ligado; a pessoa recebe em até ~15 segundos, sem recarregar). Em produção,
+rode dentro do servidor/contêiner (veja [PUBLICACAO.md](../docs/PUBLICACAO.md#5-depois-de-subir)).
 
 ```
 npm run plus -- conceder ana_souza 30          (30 dias)
@@ -114,12 +178,15 @@ npm run plus -- revogar ana_souza
 npm run plus -- listar
 ```
 
-**Benefícios do Plus:** selo, cor do nome, 22 emojis extras (6 animados), mensagens de até 4.000 caracteres (grátis: 2.000), arquivos
+**Benefícios do Plus** (todos conferidos no servidor; a página Configurações → Papo Plus mostra o estado, os dias restantes, os limites
+atuais e o histórico): selo, cor do nome, 22 emojis extras (6 animados), mensagens de até 4.000 caracteres (grátis: 2.000), arquivos
 de até 50 MB (grátis: 8 MB), avatar e banner animados, compartilhamento de tela em Full HD 60 fps (grátis: 720p 30 fps).
 
 **Outros comandos:**
 
 ```
+npm run admin -- tornar-dono ana_souza  define a conta proprietária (só uma)
+npm run admin -- dessuspender ana_souza "motivo"   retira um banimento (fica no histórico administrativo)
 npm run admin -- senha ana_souza        gera senha temporária (quem esqueceu e não tem e-mail confirmado)
 npm run admin -- denuncias              lista as denúncias de mensagens em aberto
 npm run admin -- resolver 12            marca a denúncia 12 como resolvida
@@ -136,9 +203,9 @@ npm run backup                          backup do banco e dos arquivos (veja PUB
 Todos usam bancos e pastas temporários e **não mexem nos seus dados**. Resultados e limites completos em [../docs/TESTES.md](../docs/TESTES.md).
 
 ```
-npm test                 76 testes da API, banco, segurança, migração, e-mail, S3 e tempo real (PostgreSQL real embutido)
-TEST_DB=pglite npm test  os mesmos 76 em PGlite
-npm run test:e2e         navegador de verdade (Chrome/Edge): amigos, bloqueio, recuperação de senha, chamada com áudio/vídeo
+npm test                 testes da API, banco, segurança, migrações, moderação, Rich Presence, e-mail, S3 e tempo real (PostgreSQL real embutido)
+TEST_DB=pglite npm test  os mesmos em PGlite
+npm run test:e2e         navegador de verdade (Chrome/Edge): amigos, perfil, chamadas, Papo Plus, painel administrativo, suspensão, capas de atividade
 npm run carga -- --users 100 --seconds 30     teste de carga local (veja ARQUITETURA.md; não é prova de capacidade de produção)
 ```
 
@@ -226,7 +293,7 @@ Use o `iniciar.bat`, rode `npm.cmd start` ou abra o Prompt de Comando (cmd).
 
 **"O Papo precisa do Node.js 22.13 ou mais novo".** Atualize o Node.js (passo 1).
 
-**O servidor recusa iniciar com `NODE_ENV=production`.** É proposital: ele lista o que falta (`DATABASE_URL`, `SECURE_COOKIES=1`, S3 ou `ALLOW_LOCAL_STORAGE=1`).
+**O servidor recusa iniciar com `NODE_ENV=production`.** É proposital: ele lista o que falta (`DATABASE_URL`, `SECURE_COOKIES=1` e, só com `STORAGE=local`, `ALLOW_LOCAL_STORAGE=1`).
 
 **"Banco precisa ser UTF-8".** Crie o banco com `CREATE DATABASE papo ENCODING 'UTF8' TEMPLATE template0;`.
 

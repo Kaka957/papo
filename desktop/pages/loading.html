@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Papo</title>
+  <link rel="stylesheet" href="pages.css">
+</head>
+<body>
+  <main class="card loading">
+    <img src="logo.svg" alt="" width="64" height="64">
+    <h1>Conectando ao Papo…</h1>
+    <div class="spinner" aria-hidden="true"></div>
+    <p id="slow" class="muted" hidden>O servidor estava em repouso e está acordando. Na primeira vez do dia isso pode levar até um minuto.</p>
+    <p class="small muted" id="server"></p>
+    <button id="quit" class="link" type="button">Sair</button>
+  </main>
+  <script src="loading.js"></script>
+</body>
+</html>

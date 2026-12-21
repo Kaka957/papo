@@ -52,21 +52,42 @@ export function statesForChannels(channelIds) {
 
 export function join(channel, userId, connId, opts = {}) {
   const prev = userRoom.get(userId);
+  const rtcSession = typeof opts.rtcSession === 'string' && /^[\w-]{8,64}$/.test(opts.rtcSession) ? opts.rtcSession : null;
   if (prev === channel.id) {
-    const s = rooms.get(prev).users.get(userId);
-    s.connId = connId; // reconectou (nova aba/conexão)
-    return { rejoined: true, participants: roomUsers(channel.id) };
+    const room = rooms.get(prev);
+    const s = room.users.get(userId);
+    const oldConn = s.connId;
+    s.connId = connId; // reconectou (nova conexão de tempo real)
+    // Mesma página (só o tempo real caiu): as conexões WebRTC continuam vivas e nada muda para os outros.
+    // Página NOVA (recarregou, outro aparelho): as conexões antigas morreram com ela. Os outros precisam fechá-las,
+    // senão tentariam renegociar a conexão velha com a página nova (certificado DTLS diferente) e a chamada travava.
+    if (rtcSession && s.rtcSession && rtcSession !== s.rtcSession) {
+      // A página/aparelho anterior, se ainda estiver aberta, deixa a chamada (só um lugar por vez).
+      if (oldConn !== connId) emitToConn(oldConn, 'voice_kicked', { channelId: prev, reason: 'elsewhere' });
+      for (const o of room.users.values()) if (o.userId !== userId) emitToConn(o.connId, 'rtc_leave', { userId, channelId: prev, reset: true });
+      s.muted = !!opts.muted;
+      s.deafened = !!opts.deafened;
+      s.video = false; s.screen = false; s.camStream = null; s.screenStream = null;
+      broadcast(room, userId, s);
+    }
+    if (rtcSession) s.rtcSession = rtcSession;
+    return { rejoined: true, participants: roomUsers(channel.id), state: publicState(s) };
   }
   let room = rooms.get(channel.id);
   const limitN = channel.type === 'dm' ? 2 : (channel.user_limit > 0 ? channel.user_limit : config.maxVoicePerRoom);
   if (room && room.users.size >= limitN && !opts.bypassLimit) return { full: true };
-  if (prev != null) leave(userId);
+  if (prev != null) {
+    // Estava em outra sala por OUTRA conexão (outra aba/aparelho): ela é avisada para encerrar a chamada lá.
+    const old = rooms.get(prev)?.users.get(userId);
+    if (old && old.connId !== connId) emitToConn(old.connId, 'voice_kicked', { channelId: prev, reason: 'elsewhere' });
+    leave(userId);
+  }
   if (!room) {
     room = { channel: { id: channel.id, type: channel.type, server_id: channel.server_id, user_limit: channel.user_limit || 0, screen_user_limit: channel.screen_user_limit || 2 }, users: new Map() };
     rooms.set(channel.id, room);
   }
   const state = {
-    userId, channelId: channel.id, connId,
+    userId, channelId: channel.id, connId, rtcSession,
     muted: !!opts.muted, deafened: !!opts.deafened, video: false, screen: false,
     camStream: null, screenStream: null, joinedAt: Date.now(),
   };
@@ -152,6 +173,8 @@ export function iceServers(userId) {
     const username = `${Math.floor(Date.now() / 1000) + config.turnTtl}:${userId}`;
     const credential = crypto.createHmac('sha1', config.turnSecret).update(username).digest('base64');
     list.push({ urls: config.turnUrls, username, credential });
+  } else if (config.turnUrls.length && config.turnUsername && config.turnPassword) {
+    list.push({ urls: config.turnUrls, username: config.turnUsername, credential: config.turnPassword });
   }
   return list;
 }

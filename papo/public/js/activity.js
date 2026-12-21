@@ -2,8 +2,10 @@
 //
 // Privacidade (vale para ESTE aparelho; fica guardada nele):
 //  - "Mostrar minha atividade" desligado: nada é enviado.
-//  - Detecção automática: DESLIGADA por padrão e só existe no app do Windows (o navegador não vê outros programas).
-//  - A lista de programas abertos nunca sai do computador: só o nome do jogo reconhecido / a música.
+//  - Detecção automática: só existe no app do Windows (o navegador não vê outros programas). LIGADA por padrão em
+//    instalações novas; quem já desligou continua desligado (a escolha salva neste aparelho é respeitada).
+//  - A lista de programas abertos nunca sai do computador: só o nome do jogo/aplicativo reconhecido ou a música
+//    (e, se "Mostrar imagens" estiver ligado, o ícone do programa ou a capa do álbum).
 //  - Uma atividade definida por você tem prioridade sobre a detectada.
 // O servidor não guarda nada no banco: a atividade some quando você fecha o app/aba que a enviou.
 import { h, icon } from './dom.js';
@@ -17,6 +19,7 @@ export const ACTIVITY_TYPES = [
   ['watching', 'Assistindo', 'tv'],
   ['streaming', 'Transmitindo', 'broadcast'],
   ['developing', 'Programando', 'code'],
+  ['using', 'Usando', 'screen'],
   ['custom', 'Personalizada', 'sparkle'],
 ];
 const TYPE = Object.fromEntries(ACTIVITY_TYPES.map(([k, label, ic]) => [k, { label, icon: ic }]));
@@ -25,9 +28,9 @@ const TYPE = Object.fromEntries(ACTIVITY_TYPES.map(([k, label, ic]) => [k, { lab
 // Valem em todos os aparelhos (ficam na conta): mostrar atividade, jogos, música, detalhes e jogos adicionados.
 // Só deste aparelho: LIGAR a detecção automática ('auto') — ligar num computador não liga em outro.
 const PREFS_KEY = 'papo.activity.prefs';
-const SYNCED = ['share', 'games', 'music', 'musicDetails', 'musicOthers', 'customGames'];
+const SYNCED = ['share', 'games', 'music', 'musicDetails', 'musicOthers', 'apps', 'images', 'customGames'];
 const MANUAL_KEY = 'papo.activity.manual';
-export const DEFAULT_PREFS = { share: true, auto: false, games: true, music: true, musicDetails: true, musicOthers: false, customGames: [] };
+export const DEFAULT_PREFS = { share: true, auto: true, games: true, music: true, musicDetails: true, musicOthers: false, apps: true, images: true, customGames: [] };
 const read = (k, d) => { try { return JSON.parse(localStorage.getItem(k) || 'null') ?? d; } catch { return d; } };
 export function getPrefs() {
   const local = read(PREFS_KEY, {});
@@ -62,28 +65,37 @@ export function setManual(activity) {
 }
 
 // ------------------------------------------------------------------ detecção (app do Windows)
-let detected = { supported: !!native, enabled: false, game: null, music: null, error: null };
+let detected = { supported: !!native, enabled: false, game: null, music: null, app: null, error: null };
 export const detectedState = () => detected;
 
 function configureNative() {
   if (!native) return;
   const p = getPrefs();
-  native.configure({ enabled: p.auto, games: p.games, music: p.music, musicOthers: p.musicOthers, customGames: p.customGames })
+  native.configure({ enabled: p.auto, games: p.games, music: p.music, musicOthers: p.musicOthers, apps: p.apps, images: p.images, customGames: p.customGames })
     .then((s) => { detected = s; sync(); emit('activity-local'); })
     .catch(() => {});
 }
 
-/** Atividade detectada, já com as escolhas de privacidade aplicadas (ou null). */
+/**
+ * Atividade detectada, já com as escolhas de privacidade aplicadas (ou null). Prioridade: jogo > música > aplicativo.
+ * Só entra o que o app do Windows realmente detectou: nada de posição de música inventada (sem tempo, sem barra) e
+ * nada de "usando" um programa que não está aberto.
+ */
 export function detectedActivity(p = getPrefs()) {
   if (!p.auto || !detected.enabled) return null;
-  if (p.games && detected.game) return { type: 'playing', name: detected.game.name, startedAt: detected.game.startedAt, source: 'auto' };
+  const img = (x) => (p.images && typeof x === 'string' && x.startsWith('data:image/') ? x : null);
+  if (p.games && detected.game) return { type: 'playing', name: detected.game.name, startedAt: detected.game.startedAt, image: img(detected.game.icon), source: 'auto' };
   if (p.music && detected.music) {
     const m = detected.music;
     if (!p.musicDetails) return { type: 'listening', name: 'Música', app: m.app, source: 'auto' };
     return {
       type: 'listening', name: m.name, details: m.artist ? 'de ' + m.artist : null, state: m.album ? 'em ' + m.album : null,
-      app: m.app, startedAt: m.startedAt, endsAt: m.endsAt, source: 'auto',
+      app: m.app, startedAt: m.startedAt, endsAt: m.endsAt, image: img(m.cover), source: 'auto',
     };
+  }
+  if (p.apps && detected.app) {
+    const a = detected.app;
+    return { type: a.type === 'developing' ? 'developing' : 'using', name: a.name, startedAt: a.startedAt, image: img(a.icon), source: 'auto' };
   }
   return null;
 }
@@ -159,6 +171,7 @@ export function activityText(a) {
   if (!a) return '';
   const label = a.type === 'custom' ? '' : typeLabel(a.type) + ' ';
   if (a.type === 'listening' && a.name === 'Música' && a.app) return `Ouvindo música no ${a.app}`;
+  if (a.type === 'developing' && a.source === 'auto') return `Programando no ${a.name}`;
   return label + a.name;
 }
 
@@ -177,14 +190,39 @@ export function fmtClock(ms) {
   return hh ? `${hh}:${two(mm)}:${two(s % 60)}` : `${mm}:${two(s % 60)}`;
 }
 
-/** Cartão completo (perfil, "Ativo agora"): ícone, tipo, nome, detalhes, tempo ao vivo ou barra da música. */
+/** Endereço de imagem aceito no cartão: só do próprio servidor do Papo (capa do catálogo / imagem da atividade) ou data URL local. */
+const safeImg = (u) => (typeof u === 'string' && (/^\/api\/(art\/steam\/\d{1,9}|activity-art\/[a-f0-9]{32})$/.test(u) || /^data:image\/(png|jpeg|webp);base64,/.test(u)) ? u : null);
+
+/**
+ * Imagem grande do cartão: capa oficial do jogo (catálogo) > imagem enviada (ícone do programa / capa do álbum) >
+ * ícone do tipo de atividade. Se a imagem não carregar, volta para o ícone (nunca fica um quadro quebrado).
+ */
+function artEl(a, compact) {
+  const fallback = () => icon(typeIcon(a.type), compact ? 20 : 26);
+  const src = safeImg(a.art) || safeImg(a.image);
+  const box = h('div', { class: ['ac-art', src && 'has-img', src && src === safeImg(a.art) && 'cover'] });
+  if (!src) { box.append(fallback()); return box; }
+  const img = h('img', { src, alt: '', draggable: false, loading: 'lazy', attrs: { 'data-testid': 'activity-art' } });
+  img.addEventListener('error', () => {
+    // capa indisponível: tenta a imagem enviada; depois o ícone
+    const next = src === safeImg(a.art) ? safeImg(a.image) : null;
+    if (next) { img.src = next; box.classList.remove('cover'); return; }
+    box.classList.remove('has-img', 'cover');
+    img.replaceWith(fallback());
+  }, { once: false });
+  box.append(img);
+  if (src === safeImg(a.art) || a.type === 'listening') box.append(h('span', { class: 'ac-badge' }, icon(typeIcon(a.type), 12)));
+  return box;
+}
+
+/** Cartão completo (perfil, "Ativo agora"): imagem, tipo, nome, detalhes, tempo ao vivo ou barra da música. */
 export function activityCard(a, { compact = false } = {}) {
   if (!a) return null;
   const head = a.type === 'custom' ? 'Atividade' : typeLabel(a.type) + (a.app && a.type !== 'playing' ? ` no ${a.app}` : '');
   const card = h('div', { class: ['activity-card', a.type, compact && 'compact'] },
     h('div', { class: 'ac-head', text: head }),
     h('div', { class: 'ac-row' },
-      h('div', { class: 'ac-art' }, icon(typeIcon(a.type), compact ? 20 : 26)),
+      artEl(a, compact),
       h('div', { class: 'ac-text' },
         h('div', { class: 'ac-name', text: a.name }),
         a.details ? h('div', { class: 'ac-sub', text: a.details }) : null,
@@ -198,16 +236,21 @@ export function activityCard(a, { compact = false } = {}) {
   return card;
 }
 
-// Atualiza a cada segundo os tempos ("12:34 decorridos") e as barras de música que estiverem na tela.
+// Atualiza os tempos ("12:34 decorridos") e as barras de música que estiverem na tela. Confere 4x por segundo (cada
+// atividade começou num instante diferente; com 1x por segundo o relógio podia ficar quase 1 s atrasado) e só mexe na
+// página quando o texto muda.
+const setText = (el, t) => { if (el.textContent !== t) el.textContent = t; };
 function tickOne(root) {
   const now = Date.now();
-  for (const el of root.querySelectorAll('[data-since]')) el.textContent = fmtClock(now - Number(el.dataset.since)) + ' decorrido(s)';
+  for (const el of root.querySelectorAll('[data-since]')) setText(el, fmtClock(now - Number(el.dataset.since)) + ' decorrido(s)');
   for (const el of root.querySelectorAll('[data-from]')) {
     const from = Number(el.dataset.from);
     const to = Number(el.dataset.to);
     const cur = Math.min(Math.max(now - from, 0), to - from);
-    el.querySelector('.ac-cur').textContent = fmtClock(cur);
+    const label = el.querySelector('.ac-cur');
+    if (label.textContent === fmtClock(cur)) continue;
+    label.textContent = fmtClock(cur);
     el.querySelector('.ac-bar i').style.setProperty('width', ((cur / (to - from)) * 100).toFixed(1) + '%');
   }
 }
-setInterval(() => { if (document.querySelector('[data-since], [data-from]')) tickOne(document); }, 1000);
+setInterval(() => { if (document.querySelector('[data-since], [data-from]')) tickOne(document); }, 250);

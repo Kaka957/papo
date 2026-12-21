@@ -4,15 +4,15 @@
 //   PAPO_API_URL=https://papo.seudominio.com.br  node scripts/build-desktop.js
 //
 // Variáveis (todas opcionais):
-//   PAPO_API_URL      servidor central embutido no instalador. Sem isso, o app pergunta o endereço no primeiro uso.
-//   PAPO_LOCK_SERVER  1 = o app só abre esse servidor (sem "Trocar servidor"). Exige PAPO_API_URL.
+//   PAPO_API_URL      servidor embutido no instalador. Sem isso, o app usa o servidor oficial (desktop/appurl.js: OFFICIAL_SERVER).
+//   PAPO_LOCK_SERVER  1 = o app só abre esse servidor (ignora PAPO_API_URL na hora de abrir). Exige PAPO_API_URL.
 //   PAPO_ADMIN_KEY_HASH  hash (SHA-256, 64 letras/números) da senha do dono: libera o menu e as ferramentas do dono. Gere com: npm run chave-dono -- SUA_SENHA
 //   PAPO_UPDATE_URL   pasta https onde ficam latest.yml + instalador (liga a atualização automática).
 // Argumento: --dir  só empacota a pasta (dist/win-unpacked), sem gerar instaladores (mais rápido, para testes).
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { normalizeAppUrl } = require('../desktop/appurl.js');
+const { normalizeAppUrl, OFFICIAL_SERVER } = require('../desktop/appurl.js');
 const { normalizeUpdateUrl } = require('../desktop/updater.js');
 
 const root = path.join(__dirname, '..');
@@ -44,7 +44,7 @@ const args = ['--win'];
 if (process.argv.includes('--dir')) args.push('--dir');
 if (cfg.updateUrl) args.push('-c.publish.provider=generic', `-c.publish.url=${cfg.updateUrl}`);
 
-console.log('Servidor embutido :', cfg.appUrl || '(nenhum: o app pergunta no primeiro uso)');
+console.log('Servidor embutido :', cfg.appUrl || `(nenhum: usa o servidor oficial ${OFFICIAL_SERVER})`);
 console.log('Atualização auto. :', cfg.updateUrl || '(desligada)');
 console.log('Servidor travado  :', cfg.lockServer ? 'sim' : 'não');
 console.log('Menu do dono      :', cfg.adminKeyHash ? 'liberável com a senha do dono (PAPO_ADMIN_KEY)' : 'desligado para todos');

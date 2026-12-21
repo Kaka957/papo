@@ -8,13 +8,21 @@ import { fileURLToPath } from 'node:url';
 export const MIGRATIONS_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'migrations');
 const LOCK_KEY = 727_001; // "papo" — trava consultiva: só uma instância migra por vez
 
+const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
+
 export function listMigrations() {
   return fs.readdirSync(MIGRATIONS_DIR)
     .filter((f) => /^\d{3}_[\w-]+\.sql$/.test(f))
     .sort()
     .map((file) => {
       const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8');
-      return { version: file.slice(0, 3), file, sql, checksum: crypto.createHash('sha256').update(sql).digest('hex') };
+      // O checksum ignora o fim de linha: o mesmo commit vem com LF no Linux (Render) e com CRLF numa cópia do
+      // Windows com core.autocrlf. Sem isto, rodar o Papo (ou "npm run admin") do Windows contra o banco de produção
+      // recusava o banco dizendo que as migrations tinham sido alteradas.
+      const lf = sql.replace(/\r\n/g, '\n');
+      const checksum = sha256(lf);
+      // Também vale o checksum que uma cópia com CRLF já gravou (bancos de desenvolvimento criados no Windows).
+      return { version: file.slice(0, 3), file, sql, checksum, accepted: new Set([checksum, sha256(lf.replace(/\n/g, '\r\n'))]) };
     });
 }
 
@@ -28,7 +36,7 @@ export async function migrate({ exec, query, tx }) {
     const done = new Map((await query('SELECT version, checksum FROM schema_migrations')).rows.map((r) => [r.version, r.checksum]));
     for (const m of listMigrations()) {
       if (done.has(m.version)) {
-        if (done.get(m.version) !== m.checksum) {
+        if (!m.accepted.has(done.get(m.version))) {
           throw new Error(`A migration ${m.file} já foi aplicada e foi ALTERADA depois. Crie uma nova migration em vez de editar uma antiga.`);
         }
         continue;

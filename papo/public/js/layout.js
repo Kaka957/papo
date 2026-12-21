@@ -8,7 +8,7 @@ import { avatarEl, contextMenu, popout, toastError, plusBadge, toast, skeletonMe
 import { go } from './nav.js';
 import { logo } from './auth.js';
 import * as voice from './voice.js';
-import { openProfileCard, openUserSettings, openPresenceMenu } from './profile.js';
+import { openProfileCard, openUserSettings } from './profile.js';
 import {
   openServerMenu, openAddServer, openCreateChannel, openEditChannel, openNewDm, openInvite, openServerSettings,
   openCreateCategory, openEditCategory, memberContextItems,
@@ -511,8 +511,14 @@ export function renderUserPanel() {
   const prefs = voice.prefs;
   R.userPanel.append(
     h('button', {
-      class: 'me-btn', type: 'button', attrs: { 'aria-label': 'Definir status', 'data-testid': 'me-button' },
-      on: { click: (e) => openPresenceMenu(e.currentTarget) },
+      class: 'me-btn', type: 'button', attrs: { 'aria-label': 'Abrir o seu perfil (status, áudio e configurações)', 'aria-haspopup': 'dialog', 'data-testid': 'me-button' },
+      on: {
+        click: (e) => {
+          // currentTarget só vale durante o clique: pega a âncora antes do import assíncrono.
+          const anchor = e.currentTarget.closest('.user-panel') || e.currentTarget;
+          import('./userPanel.js').then((m) => m.openUserPanel(anchor)).catch(toastError);
+        },
+      },
     },
     avatarEl(me, 32, { presence: true }),
     h('div', { class: 'me-text' },

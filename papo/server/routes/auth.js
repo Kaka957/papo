@@ -15,8 +15,12 @@ import { emitToUsers, closeUser } from '../realtime.js';
 import { broadcastUser, broadcastPresence, emitServer } from '../events.js';
 import { receiveToTemp, finalizeUpload, safeFileName, removeFile } from '../uploads.js';
 import { PLUS_EMOJIS } from '../plusEmoji.js';
+import { frameInfo } from '../frames.js';
 import { mailEnabled, sendMail, mailTemplate } from '../mailer.js';
 import * as voice from '../voice.js';
+import { plusStatus, plusPerks, plusHistory } from '../plus.js';
+import { checkRegistration, countRegistration, recordSignals, securityEvent, banInfo, isBanned } from '../moderation.js';
+import { deleteAccount } from '../accounts.js';
 
 export function limitsFor(user) {
   const plus = isPlus(user);
@@ -24,7 +28,7 @@ export function limitsFor(user) {
     plus,
     maxMessage: plus ? config.plusMaxMessage : config.maxMessage,
     maxUploadMB: plus ? config.plusMaxUploadMB : config.maxUploadMB,
-    screen: plus ? { width: 1920, height: 1080, fps: 60 } : { width: 1280, height: 720, fps: 30 },
+    screen: plus ? { width: 1920, height: 1080, fps: 60, bitrate: 8_000_000 } : { width: 1280, height: 720, fps: 30, bitrate: 2_500_000 },
     maxVoicePerRoom: config.maxVoicePerRoom,
   };
 }
@@ -101,6 +105,7 @@ export default function register(r) {
     if (b.acceptTerms !== true) fail(400, 'Para criar a conta, aceite os Termos de Uso e a Política de Privacidade.');
     if (b.confirmAdult !== true) fail(400, 'O Papo é permitido apenas para maiores de 18 anos.');
     if (await get('SELECT 1 FROM users WHERE username = ?', username)) fail(409, 'Esse nome de usuário já está em uso.');
+    const signals = await checkRegistration(ctx.req, ctx.res, ctx.ip); // contorno de banimento (veja moderation.js)
     const hash = await hashPassword(password);
     const t = Date.now();
     let id;
@@ -117,6 +122,12 @@ export default function register(r) {
     const user = await get('SELECT * FROM users WHERE id = ?', id);
     await createSession(ctx.res, user.id);
     await logAccess(user, ctx.ip, 'cadastro', true);
+    countRegistration(signals.dev);
+    await recordSignals(user.id, ctx.req, ctx.res, ctx.ip);
+    if (signals.ipMatch) {
+      // Só um alerta para revisão: o mesmo IP pode ser de outra pessoa (casa, escola, operadora).
+      await securityEvent('cadastro_ip_suspeito', { userId: user.id, relatedUserId: signals.ipMatch, detail: 'Conta criada de um IP usado recentemente por uma conta suspensa. Não é prova: revise antes de agir.' });
+    }
     if (email && mailEnabled() && config.publicUrl) {
       sendVerificationEmail(user, email).catch((e) => console.error('[e-mail] verificação:', e.message));
     }
@@ -135,8 +146,16 @@ export default function register(r) {
     const ok = user ? await verifyPassword(pw, user.pass_hash) : await dummyVerify(pw);
     if (!ok) fail(401, 'Usuário ou senha incorretos.');
     limiters.loginUser.reset('u:' + uname);
+    if (isBanned(user)) {
+      // Senha certa, conta suspensa: mostra a tela de suspensão (só para quem sabe a senha) e registra a tentativa.
+      await recordSignals(user.id, ctx.req, ctx.res, ctx.ip);
+      await logAccess(user, ctx.ip, 'login-suspensa', true);
+      await securityEvent('login_suspensa', { userId: user.id, detail: 'Tentativa de entrar numa conta suspensa.' });
+      fail(403, 'Sua conta foi suspensa.', { data: { ban: await banInfo(user) } });
+    }
     await createSession(ctx.res, user.id);
     await logAccess(user, ctx.ip, 'login', true);
+    await recordSignals(user.id, ctx.req, ctx.res, ctx.ip);
     return { user: selfUser(user) };
   }, { auth: false });
 
@@ -256,6 +275,14 @@ export default function register(r) {
       if (c && !plus) fail(403, 'Cor de nome é um benefício do Papo Plus.');
       set('name_color', c);
     }
+    if ('avatarFrame' in b) {
+      // Moldura: null/'' tira. As exclusivas só com o Plus ativo (conferido aqui, não só escondido na interface).
+      const id = b.avatarFrame == null || b.avatarFrame === '' ? null : String(b.avatarFrame);
+      const f = id === null ? null : frameInfo(id);
+      if (id !== null && !f) fail(400, 'Moldura inválida.');
+      if (f?.plus && !plus) fail(403, `A moldura ${f.name} é exclusiva do Papo Plus.`);
+      set('avatar_frame', id);
+    }
     let presenceChanged = false;
     if ('presence' in b) {
       if (!['online', 'idle', 'dnd', 'invisible'].includes(b.presence)) fail(400, 'Status inválido.');
@@ -356,34 +383,7 @@ export default function register(r) {
     const b = await ctx.body();
     if (b.confirm !== 'EXCLUIR') fail(400, 'Digite EXCLUIR para confirmar.');
     if (typeof b.password !== 'string' || !(await verifyPassword(b.password, ctx.user.pass_hash))) fail(403, 'Senha incorreta.');
-    const uid = ctx.user.id;
-    voice.leave(uid);
-    const owned = (await all('SELECT id FROM servers WHERE owner_id = ?', uid)).map((s) => s.id);
-    const memberOf = (await all('SELECT server_id FROM members WHERE user_id = ?', uid)).map((s) => s.server_id).filter((id) => !owned.includes(id));
-    const related = (await relatedUserIds(uid)).filter((id) => id !== uid);
-    const ownedAudience = new Map();
-    for (const sid of owned) ownedAudience.set(sid, await serverMemberIds(sid));
-    for (const sid of owned) {
-      for (const c of await all("SELECT id FROM channels WHERE server_id = ? AND type = 'voice'", sid)) voice.kickFromChannel(c.id);
-    }
-    // Arquivos do usuário (avatar, banner, anexos). Ícones de servidores que continuam existindo são mantidos.
-    const files = (await all(
-      `SELECT id FROM uploads WHERE owner_id = ? AND id NOT IN (
-         SELECT icon FROM servers WHERE icon IS NOT NULL AND owner_id != ?
-         UNION SELECT banner FROM servers WHERE banner IS NOT NULL AND owner_id != ?)`,
-      uid, uid, uid,
-    )).map((x) => x.id);
-    await tx(async () => {
-      for (const sid of owned) await run('DELETE FROM servers WHERE id = ?', sid);
-      if (files.length) await run(`DELETE FROM uploads WHERE id IN (${marks(files)})`, ...files);
-      await run('DELETE FROM users WHERE id = ?', uid); // apaga em cascata: sessões, mensagens, reações, vínculos...
-      await run("DELETE FROM channels WHERE type = 'dm' AND id NOT IN (SELECT channel_id FROM dm_members)");
-    });
-    for (const f of files) await removeFile(f);
-    for (const [sid, ids] of ownedAudience) emitToUsers(ids, 'server_delete', { serverId: sid, reason: 'deleted' });
-    for (const sid of memberOf) await emitServer(sid, 'member_remove', { serverId: sid, userId: uid });
-    emitToUsers(related, 'user_delete', { userId: uid });
-    closeUser(uid);
+    await deleteAccount(ctx.user.id);
     clearSessionCookie(ctx.res);
     return { ok: true };
   });
@@ -397,7 +397,7 @@ export default function register(r) {
       conta: {
         id: u.id, usuario: u.username, nomeExibicao: u.display_name, bio: u.bio, statusPersonalizado: u.custom_status,
         email: u.email, emailConfirmado: !!u.email_verified_at,
-        corDestaque: u.accent_color, corNome: u.name_color, presenca: u.presence,
+        corDestaque: u.accent_color, corNome: u.name_color, moldura: u.avatar_frame || null, presenca: u.presence,
         criadaEm: new Date(u.created_at).toISOString(),
         termosAceitos: { versao: u.terms_version, em: new Date(u.terms_accepted_at).toISOString() },
         declarouMaioridadeEm: new Date(u.adult_confirmed_at).toISOString(),
@@ -430,6 +430,15 @@ export default function register(r) {
     });
     ctx.res.end(body);
   });
+
+  // Papo Plus da própria conta: situação, benefícios (todos conferidos pelo servidor) e histórico.
+  r.get('/api/me/plus', async (ctx) => ({
+    status: plusStatus(ctx.user.plus_until),
+    perks: plusPerks(),
+    limits: limitsFor(ctx.user),
+    history: await plusHistory(ctx.user.id),
+    howToGet: 'manual', // sem pagamento integrado: concedido pela administração do Papo
+  }));
 
   // ------------------------------------------------------------ perfis
   r.get('/api/users/:userId', async (ctx) => {
@@ -480,6 +489,7 @@ export default function register(r) {
   // ---------------------------------------------------- carga inicial
   r.get('/api/bootstrap', async (ctx) => {
     const uid = ctx.user.id;
+    await recordSignals(uid, ctx.req, ctx.res, ctx.ip); // aparelho/IP desta conta (só HMAC), contra contorno de banimento
     const serverRows = await all(
       'SELECT s.*, m.role AS m_role, m.nickname AS m_nick, m.user_id AS m_uid, m.joined_at AS m_joined FROM members m JOIN servers s ON s.id = m.server_id WHERE m.user_id = ? ORDER BY m.joined_at',
       uid,

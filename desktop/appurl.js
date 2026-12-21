@@ -4,8 +4,11 @@
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
 
+/** Servidor oficial do Papo: usado automaticamente quando nada mais foi configurado (a pessoa só abre e entra). */
+const OFFICIAL_SERVER = 'https://papo-api-u1wu.onrender.com';
+
 /**
- * Valida o que a pessoa digitou (ou veio do build/ambiente) e devolve só a ORIGEM (https://host[:porta]).
+ * Valida o endereço que veio do build ou do ambiente e devolve só a ORIGEM (https://host[:porta]).
  * Regras: HTTPS obrigatório (HTTP só para localhost, em desenvolvimento); sem usuário/senha na URL;
  * sem caminho (o Papo é servido na raiz do domínio).
  */
@@ -30,22 +33,23 @@ function tryNormalize(input) {
 }
 
 /**
- * Decide qual servidor usar. Ordem de prioridade:
- *   1. variável de ambiente PAPO_API_URL (ou PAPO_APP_URL)  — administrador/teste
- *   2. servidor escolhido pela pessoa (config.json em %APPDATA%\Papo)
- *   3. servidor embutido no instalador na hora do build (app-config.json)
+ * Decide qual servidor usar. Não existe mais tela para digitar endereço: a pessoa abre o app e entra.
+ * Ordem de prioridade:
+ *   1. variável de ambiente PAPO_API_URL (ou PAPO_APP_URL) — testes automáticos / administração
+ *   2. servidor embutido no instalador na hora do build (app-config.json) — configuração de publicação
+ *   3. o servidor oficial do Papo
+ * Um endereço salvo por versões antigas do app ("Trocar servidor", config.json em %APPDATA%\Papo) NÃO é mais usado.
  * Se o build for "travado" (lockServer), só vale o servidor embutido.
- * Devolve { url, source } — url '' quando ainda não há servidor configurado (primeiro uso).
+ * Devolve { url, source }: source = env | build | official.
  */
-function resolveAppUrl({ env = {}, user = {}, bundled = {} } = {}) {
+function resolveAppUrl({ env = {}, bundled = {}, official = OFFICIAL_SERVER } = {}) {
   const baked = tryNormalize(bundled.appUrl);
   if (bundled.lockServer && baked) return { url: baked, source: 'build' };
   const fromEnv = tryNormalize(env.PAPO_API_URL || env.PAPO_APP_URL);
   if (fromEnv) return { url: fromEnv, source: 'env' };
-  const fromUser = tryNormalize(user.appUrl);
-  if (fromUser) return { url: fromUser, source: 'user' };
   if (baked) return { url: baked, source: 'build' };
-  return { url: '', source: 'none' };
+  const fallback = tryNormalize(official);
+  return fallback ? { url: fallback, source: 'official' } : { url: '', source: 'none' };
 }
 
-module.exports = { normalizeAppUrl, tryNormalize, resolveAppUrl };
+module.exports = { normalizeAppUrl, tryNormalize, resolveAppUrl, OFFICIAL_SERVER };

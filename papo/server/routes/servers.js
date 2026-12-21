@@ -98,7 +98,7 @@ async function saveChannelOverwrites(channelId, raw) {
     if (!item || !['role','user'].includes(item.targetType)) fail(400, 'Alvo de permissão inválido.');
     const targetId = String(item.targetId ?? '');
     if (item.targetType === 'role' && !['member','mod'].includes(targetId)) fail(400, 'Cargo inválido.');
-    if (item.targetType === 'user' && !/^\\d+$/.test(targetId)) fail(400, 'Usuário inválido.');
+    if (item.targetType === 'user' && !/^\d+$/.test(targetId)) fail(400, 'Usuário inválido.');
     if (item.targetType === 'user' && !await get('SELECT 1 FROM members WHERE server_id = (SELECT server_id FROM channels WHERE id = ?) AND user_id = ?', channelId, Number(targetId))) fail(400, 'O usuário não pertence ao servidor.');
     const key = item.targetType + ':' + targetId;
     if (seen.has(key)) fail(400, 'Alvo de permissão duplicado.');

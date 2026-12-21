@@ -76,9 +76,13 @@ firewall e o timer de backup.
 ## 5. Depois de subir
 
 1. **Crie sua conta** em `https://app.SEU-DOMINIO/cadastro`.
-2. **Papo Plus** é concedido por comando (não há cobrança embutida):
-   - Docker: `docker compose exec app node scripts/admin.js plus conceder SEU_USUARIO permanente`
-   - systemd: `sudo -u papo bash -c 'set -a; . /etc/papo/papo.env; set +a; cd /opt/papo/papo && node scripts/admin.js plus conceder SEU_USUARIO permanente'`
+2. **Torne-se o proprietário** (controle total, protegido contra outros administradores) e use o painel do app
+   (Configurações → Painel administrativo) para Papo Plus, banimentos, exclusões e histórico. Não há cobrança embutida.
+   - Docker: `docker compose exec app node scripts/admin.js tornar-dono SEU_USUARIO`
+   - systemd: `sudo -u papo bash -c 'set -a; . /etc/papo/papo.env; set +a; cd /opt/papo/papo && node scripts/admin.js tornar-dono SEU_USUARIO'`
+   - sem terminal (Render): `OWNER_USER_ID=<seu ID>` nas variáveis do serviço (veja a seção 5.1).
+   Outros administradores: pelo próprio painel (só o proprietário nomeia), `tornar-admin` ou `ADMIN_USER_IDS`.
+   O Plus também pode ser dado pelo terminal: `node scripts/admin.js plus conceder SEU_USUARIO permanente`.
 3. **Termos e Privacidade:** edite `papo/public/legal/*.html` (campos `[ENTRE COLCHETES]`) e **faça revisar por um advogado**
    antes de abrir ao público. Ao mudar o texto de forma relevante, altere `TERMS_VERSION`.
 4. **Site:** edite `site/config.js` (`supportEmail`, e `appUrl` se o app não for `app.<domínio do site>`).
@@ -92,6 +96,34 @@ firewall e o timer de backup.
    Docker: gere a pasta com `--out ./dl-out`, envie para o VPS (scp) e copie para o volume:
    `docker compose cp ./dl-out/. app:/downloads/`. systemd: use `--out /var/lib/papo/downloads` direto no VPS.
    O botão **Baixar** do site passa a funcionar sozinho assim que existir o `latest.json`.
+
+### 5.1 Render (hospedagem atual do servidor oficial)
+
+O servidor oficial (`https://papo-api-u1wu.onrender.com`) roda no plano gratuito do Render, que tem duas limitações que o Papo
+já trata:
+
+- **O disco é apagado a cada reinício/deploy.** Por isso os arquivos (avatares, banners, anexos) ficam **no PostgreSQL**
+  (`STORAGE=db`, o padrão). Se o serviço tiver `STORAGE=local` configurado, o Papo detecta o Render e usa o banco mesmo assim
+  (aviso no log), a menos que exista disco persistente e `PERSISTENT_DISK=1`. Imagens que sumiram antes desta versão voltam ao
+  padrão automaticamente (e quem estiver online vê na hora); basta enviar de novo.
+- **O serviço dorme após 15 minutos sem uso** e leva até ~1 minuto para acordar. O app desktop espera com a tela "Conectando ao
+  Papo…" em vez de mostrar erro.
+
+Variáveis a conferir no painel do Render (Environment) **antes do próximo deploy**:
+
+| Variável | Valor |
+|---|---|
+| `STORAGE` | **`db`** (não use `local` no Render; não defina `PERSISTENT_DISK` nem `ALLOW_LOCAL_STORAGE`) |
+| `OWNER_USER_ID` | **o ID da sua conta** (Configurações → Minha conta → ID da conta): sua conta vira a proprietária |
+| `ADMIN_USER_IDS` | opcional: IDs de outros administradores (o proprietário também pode nomeá-los pelo painel) |
+| `ACTIVITY_ART` | opcional: `off` desliga as capas de jogos do Rich Presence (padrão: ligado) |
+| `TURN_URLS` + `TURN_USERNAME`/`TURN_PASSWORD` (ou `TURN_SECRET`) | opcional: um serviço TURN, para chamadas atrás de NAT restrito |
+
+As migrations `007_moderacao.sql` (proprietário, banimentos, histórico administrativo, sinais de aparelho/IP) e
+`008_molduras.sql` (coluna `users.avatar_frame`, das molduras de perfil) rodam sozinhas na subida; não apaga nem altera dados existentes. `GET /api/health` mostra `storage` (deve ser `db`). No primeiro deploy, imagens enviadas ao servidor antigo desde o último
+reinício dele voltam ao padrão (o disco novo não as tem) e precisam ser enviadas de novo uma vez; detalhes em
+[ATUALIZACAO-FINAL.md](ATUALIZACAO-FINAL.md#10-armazenamento-persistente-de-avatares-e-banners--conclusão-e-compatibilidade-com-o-banco-existente). O tamanho do banco cresce com os arquivos: acompanhe o limite do seu plano de
+PostgreSQL; com muitos anexos grandes, prefira `STORAGE=s3`.
 
 ## 6. Migrar dados de um Papo antigo (SQLite) para o servidor central
 

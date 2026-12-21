@@ -5,7 +5,7 @@ if (major < 22 || (major === 22 && minor < 13)) {
   process.exit(1);
 }
 
-const { config, configProblems } = await import('./config.js');
+const { config, configProblems, getStorageNotice } = await import('./config.js');
 const problems = configProblems();
 if (problems.length) {
   console.error('Configuração inválida:\n - ' + problems.join('\n - '));
@@ -33,7 +33,8 @@ server.listen(config.port, config.host, () => {
   const shown = config.host === '0.0.0.0' || config.host === '::' ? 'localhost' : config.host;
   console.log(`Papo rodando em http://${shown}:${port}`);
   console.log(`Banco: ${dbm.dbKind === 'postgres' ? 'PostgreSQL' : 'PGlite local (somente desenvolvimento) em ' + config.dataDir}`);
-  console.log(`Arquivos: ${config.storage === 's3' ? 'S3 (' + config.s3.bucket + ')' : 'disco local'}`);
+  console.log(`Arquivos: ${config.storage === 's3' ? 'S3 (' + config.s3.bucket + ')' : config.storage === 'db' ? 'PostgreSQL (persistente)' : 'disco local (' + config.dataDir + ')'}`);
+  if (getStorageNotice()) console.log('Aviso: ' + getStorageNotice());
   if (!config.secureCookies) console.log('Modo local (sem HTTPS). Para publicar na internet, veja docs/PUBLICACAO.md.');
   console.log('Para parar, pressione Ctrl+C.');
 });

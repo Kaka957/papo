@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
-const { ActivityDetector, parseTasklist, detectGame, pickMusic, mediaApp } = require('../activity.js');
+const { ActivityDetector, parseTasklist, detectGame, detectApp, pickMusic, mediaApp, KNOWN_APPS } = require('../activity.js');
 
 const TASKLIST = [
   '"System Idle Process","0","Services","0","8 K"',
@@ -121,4 +121,83 @@ test('detector: fora do Windows não roda nada; opções desconhecidas e jogos i
   assert.ok(names.includes('cs2.exe') && names.includes('meujogo.exe'));
   assert.ok(!names.includes('svchost.exe'), 'processos do sistema ficam de fora da lista de escolha');
   w.dispose();
+});
+
+const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
+const PNG_URL = 'data:image/png;base64,iVBORw0KGgo=';
+
+test('aplicativos: reconhece programas conhecidos (programando / usando); apps de segundo plano não contam', () => {
+  assert.deepEqual(detectApp(['explorer.exe', 'Code.exe']), { name: 'Visual Studio Code', type: 'developing', exe: 'code.exe' });
+  assert.deepEqual(detectApp(['blender.exe']), { name: 'Blender', type: 'using', exe: 'blender.exe' });
+  assert.equal(detectApp(['discord.exe', 'steam.exe', 'chrome.exe', 'spotify.exe']), null);
+  for (const [exe, [name, type]] of Object.entries(KNOWN_APPS)) {
+    assert.match(exe, /^[a-z0-9 _.+-]+\.exe$/, exe);
+    assert.ok(name && ['developing', 'using'].includes(type), exe);
+  }
+});
+
+test('detector: jogo tem prioridade sobre aplicativo; cada um com o ícone do programa (buscado uma vez)', async () => {
+  let tasklist = '"blender.exe","1","Console","1","1 K"\r\n"cs2.exe","2","Console","1","1 K"';
+  const asked = [];
+  const d = new ActivityDetector({
+    platform: 'win32', runTasklist: async () => tasklist, spawnSmtc: fakePs,
+    getIcon: async (exe) => { asked.push(exe); return exe === 'cs2.exe' ? PNG_URL : 'http://nao-e-data-url' },
+  });
+  d.configure({ enabled: true, music: false });
+  await tick();
+  let s = d.state();
+  assert.equal(s.game.name, 'Counter-Strike 2');
+  assert.equal(s.app.name, 'Blender');
+  assert.equal(s.game.icon, PNG_URL);
+  assert.equal(s.app.icon, null, 'ícone que não é PNG em data URL é descartado');
+  await d.pollGames();
+  assert.deepEqual(asked.sort(), ['blender.exe', 'cs2.exe'], 'o mesmo programa aberto não busca o ícone de novo');
+  tasklist = '"blender.exe","1","Console","1","1 K"';
+  await d.pollGames();
+  assert.equal(d.state().game, null);
+  assert.equal(d.state().app.name, 'Blender');
+  d.configure({ enabled: true, music: false, apps: false });
+  await tick();
+  assert.equal(d.state().app, null, 'Aplicativos desligado: some');
+  d.configure({ enabled: true, music: false, images: false });
+  tasklist = '"cs2.exe","9","Console","1","1 K"';
+  asked.length = 0;
+  d.icons.clear();
+  await d.pollGames();
+  assert.equal(d.state().game.icon, null);
+  assert.equal(asked.length, 0, 'Mostrar imagens desligado: nem busca o ícone');
+  d.dispose();
+});
+
+test('detector: capa do álbum vem do Windows uma vez por faixa, é reduzida e some com "Mostrar imagens" desligado', async () => {
+  const ps = fakePs();
+  const thumbs = [];
+  const d = new ActivityDetector({
+    platform: 'win32', runTasklist: async () => '', spawnSmtc: () => ps,
+    processThumb: async (buf) => { thumbs.push(buf.length); return 'data:image/jpeg;base64,/9j/AA=='; },
+  });
+  d.configure({ enabled: true, games: false, apps: false });
+  const track = { app: 'Spotify.exe', title: 'Aquarela', artist: 'Toquinho', album: 'Aquarela', status: 'Playing', position: 10, duration: 200, updated: Date.now() };
+  ps.stdout.emit('data', JSON.stringify([{ ...track, thumb: Buffer.from('imagem-original').toString('base64') }]) + '\n');
+  await tick();
+  assert.equal(d.state().music.name, 'Aquarela');
+  assert.equal(d.state().music.cover, 'data:image/jpeg;base64,/9j/AA==');
+  assert.equal('key' in d.state().music, false, 'detalhes internos não saem do detector');
+  assert.deepEqual(thumbs, [15]);
+  ps.stdout.emit('data', JSON.stringify([track]) + '\n');
+  await tick();
+  assert.equal(d.state().music.cover, 'data:image/jpeg;base64,/9j/AA==', 'a capa continua nas leituras seguintes (sem reenviar a imagem)');
+  ps.stdout.emit('data', JSON.stringify([{ ...track, title: 'Outra' }]) + '\n');
+  await tick();
+  assert.equal(d.state().music.cover, null, 'faixa nova sem capa: nada de reaproveitar a capa da anterior');
+  d.configure({ enabled: true, games: false, apps: false, images: false });
+  ps.stdout.emit('data', JSON.stringify([track]) + '\n');
+  assert.equal(d.state().music.cover, null);
+  d.dispose();
+});
+
+test('música sem duração informada: não inventa tempo nem barra de progresso', () => {
+  const m = pickMusic([{ app: 'Spotify.exe', title: 'Ao vivo', status: 'Playing', position: 0.02, duration: -0.000001, updated: Date.now() }]);
+  assert.equal(m.startedAt, null);
+  assert.equal(m.endsAt, null);
 });

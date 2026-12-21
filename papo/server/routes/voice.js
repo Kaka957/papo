@@ -34,7 +34,7 @@ export default function register(r) {
       const other = (await dmMemberIds(channel.id)).find((id) => id !== ctx.user.id);
       if (other && await blockedEitherWay(ctx.user.id, other)) fail(403, 'Não é possível ligar para este usuário.');
     }
-    const res = voice.join(channel, ctx.user.id, conn.id, { muted: b.muted === true, deafened: b.deafened === true, bypassLimit: !!(channelPerms & CHANNEL_PERM.BYPASS_USER_LIMIT) });
+    const res = voice.join(channel, ctx.user.id, conn.id, { muted: b.muted === true, deafened: b.deafened === true, rtcSession: b.rtcSession, bypassLimit: !!(channelPerms & CHANNEL_PERM.BYPASS_USER_LIMIT) });
     if (res.full) fail(409, channel.type === 'dm' ? 'A chamada já está cheia.' : 'Este canal de voz está cheio (máximo de participantes atingido).');
     // Chamada em DM: toca para quem ainda não entrou.
     if (channel.type === 'dm' && !res.rejoined) {
@@ -61,7 +61,7 @@ export default function register(r) {
       fps: Math.min(channel.screen_fps || 30, tierScreen.fps || 60),
       bitrate: Math.min(channel.screen_bitrate || 6000000, tierScreen.bitrate || 50000000),
     };
-    return { channelId: channel.id, participants: res.participants, iceServers: voice.iceServers(ctx.user.id), screen, audio: { bitrate: channel.audio_bitrate || 64000, codec: channel.audio_codec || 'auto', noiseCancellation: !!channel.noise_cancellation } };
+    return { channelId: channel.id, participants: res.participants, rejoined: !!res.rejoined, iceServers: voice.iceServers(ctx.user.id), screen, audio: { bitrate: channel.audio_bitrate || 64000, codec: channel.audio_codec || 'auto', noiseCancellation: !!channel.noise_cancellation } };
   });
 
   r.post('/api/voice/leave', async (ctx) => {
@@ -128,7 +128,11 @@ export default function register(r) {
         usernameFragment: typeof c.usernameFragment === 'string' ? c.usernameFragment.slice(0, 256) : null,
       };
     }
-    if (!clean.description && clean.candidate === undefined) fail(400, 'Sinal inválido.');
+    // "reset": a conexão com esta pessoa travou; quem envia vai recriá-la e o destino descarta a antiga.
+    if (data.reset === true) { clean.reset = true; if (data.request === true) clean.request = true; }
+    // "gen": geração da conexão com esta pessoa (sobe a cada recriação; sinais de gerações antigas são ignorados).
+    if (Number.isSafeInteger(data.gen) && data.gen >= 0) clean.gen = data.gen;
+    if (!clean.description && clean.candidate === undefined && !clean.reset) fail(400, 'Sinal inválido.');
     if (!voice.relaySignal(ctx.user.id, to, clean)) fail(409, 'O destinatário não está na mesma sala.');
     return { ok: true };
   });

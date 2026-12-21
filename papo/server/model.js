@@ -4,6 +4,8 @@ import { fail } from './http.js';
 import { isOnline } from './realtime.js';
 import { currentActivity } from './activity.js';
 import { readSettings } from './settings.js';
+import { isAdmin, isOwner, plusStatus } from './plus.js';
+import { visibleFrame } from './frames.js';
 
 // ------------------------------------------------------------ Permissões
 export const P = {
@@ -48,13 +50,10 @@ export const CHANNEL_PERM = {
 export const ALL_CHANNEL_PERMS = 255;
 const DM_CHANNEL_PERMS = ALL_CHANNEL_PERMS & ~(CHANNEL_PERM.BYPASS_USER_LIMIT | CHANNEL_PERM.MANAGE_CHANNEL);
 
-export async function channelPermissions(channel, member, userId) {
+/** Permissões de um membro num canal, a partir das sobrescritas já carregadas (sem consulta ao banco). */
+export function channelPermsFromRows(rows, member, userId) {
   if (!member) return 0;
   if (member.role === 'owner') return ALL_CHANNEL_PERMS;
-  const rows = await all(
-    'SELECT target_type, target_id, allow_bits, deny_bits FROM channel_permission_overwrites WHERE channel_id = ?',
-    channel.id,
-  );
   let bits = ALL_CHANNEL_PERMS & ~(CHANNEL_PERM.BYPASS_USER_LIMIT | CHANNEL_PERM.MANAGE_CHANNEL);
   const apply = (row) => { bits = (bits & ~row.deny_bits) | row.allow_bits; };
   const role = rows.find((x) => x.target_type === 'role' && x.target_id === member.role);
@@ -62,6 +61,16 @@ export async function channelPermissions(channel, member, userId) {
   const user = rows.find((x) => x.target_type === 'user' && x.target_id === String(userId));
   if (user) apply(user);
   return bits;
+}
+
+export async function channelPermissions(channel, member, userId) {
+  if (!member) return 0;
+  if (member.role === 'owner') return ALL_CHANNEL_PERMS;
+  const rows = await all(
+    'SELECT target_type, target_id, allow_bits, deny_bits FROM channel_permission_overwrites WHERE channel_id = ?',
+    channel.id,
+  );
+  return channelPermsFromRows(rows, member, userId);
 }
 
 /** Acesso a um canal (de servidor ou DM). Retorna { channel, server, member, perms }. */
@@ -146,6 +155,7 @@ export function publicUser(u, viewerId) {
     activity: activityFor(u, viewerId),
     plus,
     nameColor: plus ? u.name_color : null,
+    avatarFrame: visibleFrame(u.avatar_frame, plus),
     createdAt: u.created_at,
   };
 }
@@ -155,7 +165,12 @@ export function selfUser(u) {
     ...publicUser(u, u.id),
     presenceSetting: u.presence,
     plusUntil: u.plus_until,
+    plusStatus: plusStatus(u.plus_until),
+    // Só para a própria pessoa: mostra o painel de administração. Cada rota de administração confere de novo no servidor.
+    admin: isAdmin(u),
+    owner: isOwner(u),
     rawNameColor: u.name_color,
+    rawAvatarFrame: u.avatar_frame || null, // a escolha salva (pode estar pausada se for exclusiva e o Plus venceu)
     termsVersion: u.terms_version,
     // Dados da própria conta (nunca vão para outras pessoas: publicUser não os inclui).
     email: u.email || null,
@@ -172,30 +187,37 @@ export async function usersByIds(ids, viewerId) {
   return new Map(rows.map((u) => [u.id, publicUser(u, viewerId)]));
 }
 
-export async function serializeServer(server, member) {
-  const perms = permsOf(server, member);
-  const categories = await all('SELECT id, name, position FROM categories WHERE server_id = ? ORDER BY position, id', server.id);
-  const channels = await all(
-    'SELECT id, category_id AS "categoryId", type, name, topic, position, user_limit AS "userLimit", audio_bitrate AS "audioBitrate", audio_codec AS "audioCodec", noise_cancellation AS "noiseCancellation", screen_resolution AS "screenResolution", screen_fps AS "screenFps", screen_bitrate AS "screenBitrate", screen_user_limit AS "screenUserLimit" FROM channels WHERE server_id = ? ORDER BY position, id',
-    server.id,
-  );
-  const visibleChannels = [];
-  for (const channel of channels) {
-    if (await channelPermissions(channel, member, member.user_id) & CHANNEL_PERM.VIEW_CHANNEL) visibleChannels.push(channel);
-  }
-  channels.splice(0, channels.length, ...visibleChannels);
+const CHANNEL_COLUMNS = 'id, category_id AS "categoryId", type, name, topic, position, user_limit AS "userLimit", audio_bitrate AS "audioBitrate", audio_codec AS "audioCodec", noise_cancellation AS "noiseCancellation", screen_resolution AS "screenResolution", screen_fps AS "screenFps", screen_bitrate AS "screenBitrate", screen_user_limit AS "screenUserLimit"';
+
+/** Tudo o que descreve a estrutura de um servidor (lido uma vez; serve para montar a visão de cada membro). */
+export async function loadServerParts(serverId) {
+  const categories = await all('SELECT id, name, position FROM categories WHERE server_id = ? ORDER BY position, id', serverId);
+  const channels = await all(`SELECT ${CHANNEL_COLUMNS} FROM channels WHERE server_id = ? ORDER BY position, id`, serverId);
   const overwrites = await all(
-    `SELECT o.channel_id AS "channelId", o.target_type AS "targetType", o.target_id AS "targetId", o.allow_bits AS "allow", o.deny_bits AS "deny"
+    `SELECT o.channel_id, o.target_type, o.target_id, o.allow_bits, o.deny_bits
      FROM channel_permission_overwrites o JOIN channels c ON c.id = o.channel_id WHERE c.server_id = ?`,
-    server.id,
+    serverId,
   );
-  const overwriteMap = new Map();
-  for (const o of overwrites) {
-    if (!overwriteMap.has(o.channelId)) overwriteMap.set(o.channelId, []);
-    overwriteMap.get(o.channelId).push(o);
+  const memberCount = (await get('SELECT COUNT(*) AS c FROM members WHERE server_id = ?', serverId)).c;
+  return { categories, channels, overwrites, memberCount };
+}
+
+/** Visão do servidor para UM membro: só os canais que ele pode ver, com as permissões dele. */
+export function serializeServerWith(server, member, parts) {
+  const byChannel = new Map();
+  for (const o of parts.overwrites) {
+    if (!byChannel.has(o.channel_id)) byChannel.set(o.channel_id, []);
+    byChannel.get(o.channel_id).push(o);
   }
-  for (const channel of channels) channel.permissionOverwrites = overwriteMap.get(channel.id) || [];
-  const memberCount = (await get('SELECT COUNT(*) AS c FROM members WHERE server_id = ?', server.id)).c;
+  const channels = [];
+  for (const c of parts.channels) {
+    const rows = byChannel.get(c.id) || [];
+    if (!(channelPermsFromRows(rows, member, member.user_id) & CHANNEL_PERM.VIEW_CHANNEL)) continue;
+    channels.push({
+      ...c,
+      permissionOverwrites: rows.map((o) => ({ channelId: o.channel_id, targetType: o.target_type, targetId: o.target_id, allow: o.allow_bits, deny: o.deny_bits })),
+    });
+  }
   return {
     id: server.id,
     name: server.name,
@@ -205,13 +227,17 @@ export async function serializeServer(server, member) {
     ownerId: server.owner_id,
     systemChannelId: server.system_channel_id,
     permsConfig: { mod: server.perms_mod, member: server.perms_member },
-    memberCount,
+    memberCount: parts.memberCount,
     myRole: member.role,
     myNickname: member.nickname,
-    perms,
-    categories,
+    perms: permsOf(server, member),
+    categories: parts.categories,
     channels,
   };
+}
+
+export async function serializeServer(server, member) {
+  return serializeServerWith(server, member, await loadServerParts(server.id));
 }
 
 export function serializeMember(m, u, viewerId) {

@@ -18,6 +18,30 @@ const int = (v, d) => {
 };
 const list = (v) => (v || '').split(',').map((s) => s.trim()).filter(Boolean);
 
+/**
+ * Onde guardar os arquivos enviados. Sem STORAGE definido: 'db' (PostgreSQL).
+ * Hospedagens com disco temporário (Render, Railway, Heroku…) apagam a pasta local a cada reinício: lá, mesmo com
+ * STORAGE=local, usamos o banco — a menos que exista um disco persistente montado (PERSISTENT_DISK=1).
+ */
+function resolveStorage() {
+  const wanted = (env.STORAGE || 'db').trim().toLowerCase();
+  const ephemeralHost = !!(env.RENDER || env.RAILWAY_ENVIRONMENT || env.DYNO);
+  if (wanted === 'local' && ephemeralHost && env.PERSISTENT_DISK !== '1') {
+    storageNotice = 'STORAGE=local ignorado: esta hospedagem apaga o disco a cada reinício. Arquivos vão para o PostgreSQL (STORAGE=db). Com disco persistente montado, defina PERSISTENT_DISK=1.';
+    return 'db';
+  }
+  return wanted;
+}
+let storageNotice = '';
+export const getStorageNotice = () => storageNotice;
+
+/** Lista de STUN: padrão público quando nada foi configurado; "none" desliga. */
+function stunList(v) {
+  if (String(v || '').trim().toLowerCase() === 'none') return [];
+  const l = list(v);
+  return l.length ? l : ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'];
+}
+
 export const config = {
   root: ROOT,
   publicDir: path.join(ROOT, 'public'),
@@ -43,8 +67,10 @@ export const config = {
   dbStatementTimeoutMs: int(env.DB_STATEMENT_TIMEOUT_MS, 15000),
 
   // ---- Armazenamento de arquivos ----
-  // local = pasta DATA_DIR/uploads (dev, ou um VPS único com disco persistente) | s3 = bucket compatível com S3.
-  storage: (env.STORAGE || 'local').toLowerCase(),
+  // db    = dentro do PostgreSQL (padrão: persiste em qualquer hospedagem, inclusive as de disco temporário)
+  // local = pasta DATA_DIR/uploads (só com disco PERSISTENTE: VPS ou volume montado)
+  // s3    = bucket compatível com S3 (privado)
+  storage: resolveStorage(),
   s3: {
     bucket: env.S3_BUCKET || '',
     region: env.S3_REGION || 'us-east-1',
@@ -73,10 +99,32 @@ export const config = {
   maxVoicePerRoom: int(env.MAX_VOICE_PER_ROOM, 6),
   registerPerHour: int(env.REGISTER_LIMIT_PER_HOUR, 10),
 
-  stunUrls: list(env.STUN_URLS),
+  // STUN descobre o endereço público de cada pessoa (sem ele, chamadas só funcionam na mesma rede). Nenhum áudio
+  // ou vídeo passa pelo STUN. Sem STUN_URLS usamos servidores STUN públicos; STUN_URLS=none desliga.
+  stunUrls: stunList(env.STUN_URLS),
+  // TURN retransmite a mídia quando a conexão direta é impossível (NAT restrito, redes corporativas).
+  // Duas formas: TURN_SECRET (coturn com senhas temporárias) ou TURN_USERNAME/TURN_PASSWORD (serviço TURN com login fixo).
   turnUrls: list(env.TURN_URLS),
   turnSecret: env.TURN_SECRET || '',
+  turnUsername: env.TURN_USERNAME || '',
+  turnPassword: env.TURN_PASSWORD || '',
   turnTtl: int(env.TURN_TTL_SECONDS, 6 * 3600),
+
+  // ---- Administração ----
+  // Ids numéricos das contas administradoras (painel do Papo Plus). Também pode ligar pelo terminal
+  // (npm run admin -- tornar-admin <usuario>). Ids, e não nomes: um nome de usuário pode mudar de dono.
+  adminUserIds: list(env.ADMIN_USER_IDS).map(Number).filter((n) => Number.isSafeInteger(n) && n > 0),
+  // Proprietário principal (controle total; protegido contra ações de outros administradores). Também pelo terminal:
+  // npm run admin -- tornar-dono <usuario>.
+  ownerUserId: (() => { const n = Number(env.OWNER_USER_ID); return Number.isSafeInteger(n) && n > 0 ? n : 0; })(),
+  // Contas novas por aparelho a cada 24 h (o IP já tem o próprio limite: REGISTER_LIMIT_PER_HOUR).
+  registerPerDevice: int(env.REGISTER_LIMIT_PER_DEVICE, 3),
+
+  // ---- Rich Presence: capas de jogos ----
+  // steam = capa oficial da loja (Steam) dos jogos do catálogo, buscada pelo servidor e guardada em cache (os
+  // aparelhos não acessam a Steam diretamente). off = sem capas (mostra o ícone do programa ou um ícone do Papo).
+  activityArt: (env.ACTIVITY_ART || 'steam').trim().toLowerCase() === 'off' ? 'off' : 'steam',
+  artCdn: (env.ACTIVITY_ART_CDN || 'https://cdn.cloudflare.steamstatic.com/steam/apps').replace(/\/+$/, ''),
 
   // ---- Notificações push (celular, Mac, navegador fechado) ----
   // Deixe vazio: o Papo gera as chaves sozinho e guarda em DATA_DIR/vapid.json. (npx web-push generate-vapid-keys gera um par.)
@@ -105,7 +153,7 @@ export function configProblems() {
       p.push('STORAGE=s3 é o recomendado em produção. Para usar o disco do servidor, defina ALLOW_LOCAL_STORAGE=1 (e faça backup da pasta).');
     }
   }
-  if (!['local', 's3'].includes(config.storage)) p.push('STORAGE deve ser "local" ou "s3".');
+  if (!['db', 'local', 's3'].includes(config.storage)) p.push('STORAGE deve ser "db", "local" ou "s3".');
   if (config.storage === 's3') {
     if (!config.s3.bucket) p.push('S3_BUCKET é obrigatório com STORAGE=s3.');
     if (!config.s3.accessKeyId || !config.s3.secretAccessKey) p.push('S3_ACCESS_KEY_ID e S3_SECRET_ACCESS_KEY são obrigatórios com STORAGE=s3.');

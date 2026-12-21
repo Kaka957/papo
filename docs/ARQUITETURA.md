@@ -33,10 +33,14 @@
 | Banco | `server/db.js`, `migrate.js`, `migrations/*.sql` | PostgreSQL (`pg`), um dialeto SQL único; PGlite (Postgres em WASM) só para desenvolvimento |
 | Tempo real | `server/realtime.js`, `events.js` | SSE (servidor→cliente) + POST (cliente→servidor). O cliente reconecta e re-sincroniza o estado |
 | Chamadas | `server/voice.js` + WebRTC no navegador | O servidor só faz a **sinalização**; áudio/vídeo/tela vão entre os navegadores (ou pelo TURN) |
-| Arquivos | `server/storage.js`, `uploads.js` | driver `local` (dev/VPS único) ou `s3`; bucket privado, acesso sempre intermediado pelo app (confere permissão) |
+| Arquivos | `server/storage.js`, `uploads.js` | driver `db` (padrão: dentro do PostgreSQL, em pedaços de 1 MiB, tabelas `file_objects`/`file_chunks`; funciona em hospedagem com disco temporário), `s3` (bucket privado) ou `local` (só com disco persistente); acesso sempre intermediado pelo app (confere permissão) |
+| Papo Plus e administração | `server/plus.js`, `routes/admin.js`, `public/js/admin.js` | prazo em `users.plus_until`, histórico em `plus_grants`; proprietário por `users.is_owner` ou `OWNER_USER_ID`, administradores por `users.is_admin` ou `ADMIN_USER_IDS`, conferidos em cada pedido |
+| Moderação | `server/moderation.js`, `accounts.js`, migration `007_moderacao.sql` | banimentos em `account_bans` + `users.banned_until` (conferido no login e em todo pedido; sessões apagadas ao banir; aviso `session_end` em tempo real com os dados da suspensão); hierarquia em `assertCanModerate`; histórico só de leitura em `admin_actions`; antibanimento por HMAC de aparelho (`device_links`) e IP (`ip_signals`, só alerta) e `security_events`; exclusão definitiva reaproveita a exclusão LGPD |
+| Rich Presence | `server/activity.js`, `activityArt.js`, `desktop/activity.js`, `public/js/activity.js` | atividade só em memória, por conexão; capas oficiais de jogos do catálogo (Steam) buscadas e guardadas em cache pelo servidor (`/api/art/steam/:id`, lista fechada); ícone do programa e capa do álbum enviados pelo app (≤ 24 KB, conferidos, em memória, `/api/activity-art/:hash`) |
+| Chamadas | `server/voice.js`, `public/js/voice.js` | WebRTC em malha (até 6 por sala); o servidor só sinaliza. Cada página tem uma sessão (`rtcSession`) e cada conexão uma geração: recarregar no meio da chamada refaz a conexão sem travar. STUN público por padrão; TURN opcional |
 | E-mail | `server/mailer.js` | nodemailer/SMTP; **desligado e avisado** quando não configurado (nada simulado) |
 | Web | `papo/public/` | JavaScript puro (ES modules), sem build; `manifest.webmanifest` (instalável) |
-| Desktop | `main.js`, `desktop/` | Electron: janela para o servidor central, tela de primeiro uso, tela offline, atualização opcional |
+| Desktop | `main.js`, `desktop/` | Electron: abre sempre o servidor oficial (sem tela de endereço; só build/`PAPO_API_URL` mudam isso), tela "Conectando…" que espera o servidor acordar, tela offline com "Tentar de novo", detecção de atividade, atualização opcional |
 | Site | `site/` | HTML/CSS/JS estáticos; botão de download lê `/downloads/latest.json` |
 | Deploy | `deploy/` | Docker Compose (Caddy+Postgres+app+coturn) **ou** Ubuntu (systemd+nginx+certbot) |
 
