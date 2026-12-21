@@ -3,11 +3,28 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Suporte — Papo</title>
-  <meta name="description" content="Ajuda com a sua conta no Papo: senha, e-mail, privacidade e contato.">
+  <title>Suporte — PAPO</title>
+  <meta name="description" content="Ajuda com a sua conta no PAPO: senha, e-mail, privacidade, instalação no Windows e contato.">
+  <link rel="canonical" href="https://paposite-bay.vercel.app/suporte.html">
   <meta name="theme-color" content="#12131b">
+  <meta name="color-scheme" content="dark">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="PAPO">
+  <meta property="og:locale" content="pt_BR">
+  <meta property="og:url" content="https://paposite-bay.vercel.app/suporte.html">
+  <meta property="og:title" content="Suporte — PAPO">
+  <meta property="og:description" content="Ajuda com a sua conta no PAPO: senha, e-mail, privacidade, instalação no Windows e contato.">
+  <meta property="og:image" content="https://paposite-bay.vercel.app/img/chat.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="800">
+  <meta property="og:image:alt" content="Tela do PAPO com um canal de texto, a lista de membros e os canais de texto e de voz.">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="img/logo.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="img/icon-192.png">
+  <link rel="preload" href="fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="css/site.css">
+  <noscript><link rel="stylesheet" href="css/noscript.css"></noscript>
   <script src="config.js"></script>
   <script src="js/site.js" defer></script>
 </head>
@@ -15,12 +32,16 @@
 <a class="skip" href="#conteudo">Pular para o conteúdo</a>
 <header class="top">
   <div class="wrap">
-    <a class="brand" href="./"><img src="img/logo.svg" alt="">Papo</a>
-    <nav aria-label="Principal">
+    <a class="brand" href="./"><img src="img/logo.svg" alt="" width="34" height="34">PAPO</a>
+    <button class="menu-btn" type="button" aria-expanded="false" aria-controls="menu" aria-label="Abrir menu">
+      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path class="i-open" d="M4 7h16M4 12h16M4 17h16"/><path class="i-close" d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+    <nav id="menu" aria-label="Principal">
       <a href="./#recursos">Recursos</a>
       <a href="./#baixar">Baixar</a>
       <a href="./#faq">Perguntas</a>
-      <a class="cta" data-app="/entrar" href="./">Entrar</a>
+      <a href="suporte.html" aria-current="page">Suporte</a>
+      <a class="cta" data-app="/entrar" href="https://papo-api-u1wu.onrender.com/entrar">Entrar</a>
     </nav>
   </div>
 </header>
@@ -34,29 +55,36 @@
   <p>Isso só funciona se um e-mail <strong>confirmado</strong> estava cadastrado na conta. Sem ele, entre em contato com o suporte abaixo.</p>
 
   <h2>Cadastrar, trocar ou remover o e-mail</h2>
-  <p>Entre no Papo, abra <strong>Configurações &gt; Minha conta</strong> e use a linha "E-mail". Enviaremos um link para você confirmar o endereço. Você também pode remover o e-mail quando quiser.</p>
+  <p>Entre no PAPO, abra <strong>Configurações &gt; Minha conta</strong> e use a linha "E-mail". Enviaremos um link para você confirmar o endereço. Você também pode remover o e-mail quando quiser.</p>
 
   <h2>Baixar ou excluir meus dados</h2>
-  <p>Em <strong>Configurações</strong> há as opções de baixar os seus dados e de excluir a conta. Saiba o que guardamos e por quanto tempo na <a data-app="/privacidade" href="./">Política de Privacidade</a>.</p>
+  <p>Em <strong>Configurações</strong> há as opções de baixar os seus dados e de excluir a conta. Saiba o que guardamos e por quanto tempo na <a data-app="/privacidade" href="https://papo-api-u1wu.onrender.com/privacidade">Política de Privacidade</a>.</p>
 
   <h2>Denunciar conteúdo ou abuso</h2>
-  <p>Dentro do Papo, use "Denunciar mensagem" no menu da mensagem. Você também pode bloquear alguém pelo perfil da pessoa ou pela lista de amigos.</p>
+  <p>Dentro do PAPO, use "Denunciar mensagem" no menu da mensagem. Você também pode bloquear alguém pelo perfil da pessoa ou pela lista de amigos.</p>
 
   <h2>Windows pediu confirmação ao instalar</h2>
-  <p>O instalador ainda não é assinado digitalmente, então o Windows SmartScreen pode avisar. Baixe somente em <a href="./#baixar">nossa página de download</a> e confira o código SHA-256.</p>
+  <p>O instalador ainda não é assinado digitalmente, então o Windows SmartScreen pode avisar. Baixe somente em <a href="./#baixar">nossa página de download</a> ou na <a href="https://github.com/Kaka957/papo/releases/latest">página oficial de versões no GitHub</a>.</p>
+  <p>Para conferir se o arquivo é o original, compare o código SHA-256 exibido na página de download com o do arquivo baixado. No Windows, abra o PowerShell na pasta do arquivo e rode o comando abaixo (troque pelo nome do arquivo que você baixou):</p>
+  <pre class="cmd"><code>Get-FileHash .\Papo-Setup-2.1.0.exe -Algorithm SHA256</code></pre>
+  <p>Os dois códigos precisam ser iguais. Letras maiúsculas ou minúsculas não fazem diferença.</p>
+
+  <h2>Usar no celular</h2>
+  <p>Ainda não existe aplicativo do PAPO para Android ou iPhone. No celular, use o PAPO pelo navegador, com a mesma conta.</p>
 
   <h2>Fale com o suporte</h2>
-  <p id="support-mail">Carregando…</p>
+  <p id="support-mail" class="js-only">Carregando…</p>
+  <noscript><p>Ative o JavaScript para ver o contato de suporte.</p></noscript>
   <p class="note">Nunca peça nem envie sua senha por e-mail: nossa equipe jamais pede a sua senha.</p>
 </main>
 
 <footer>
   <div class="wrap">
-    <div><strong>Papo</strong><br>© <span id="year"></span> Papo. Todos os direitos reservados.</div>
+    <div><strong>PAPO</strong><br>© <span id="year">2026</span> PAPO. Todos os direitos reservados.</div>
     <nav aria-label="Rodapé">
       <a href="suporte.html">Suporte</a>
-      <a data-app="/termos" href="./">Termos de Uso</a>
-      <a data-app="/privacidade" href="./">Política de Privacidade</a>
+      <a data-app="/termos" href="https://papo-api-u1wu.onrender.com/termos">Termos de Uso</a>
+      <a data-app="/privacidade" href="https://papo-api-u1wu.onrender.com/privacidade">Política de Privacidade</a>
     </nav>
   </div>
 </footer>

@@ -1,0 +1,9 @@
+/* Só é carregada quando o JavaScript está desligado (<noscript> no <head>). */
+.js-only { display: none !important; }
+.menu-btn { display: none !important; }
+@media (max-width: 880px) {
+  /* Sem o botão de menu, os links aparecem direto no cabeçalho, quebrando linha se precisar. */
+  .top .wrap { height: auto; min-height: 64px; flex-wrap: wrap; padding: 8px 0; }
+  .top nav { display: flex; position: static; flex-direction: row; flex-wrap: wrap; padding: 0; background: none; border: 0; box-shadow: none; }
+  .top nav a { padding: 8px 10px; font-size: 15px; }
+}
