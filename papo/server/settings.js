@@ -11,6 +11,19 @@ const SECTIONS = {
     fontSize: (v) => (Number.isInteger(v) && v >= 12 && v <= 20 ? v : bad('Tamanho da fonte')),
     motion: (v) => ['system', 'reduce', 'full'].includes(v) ? v : bad('Animações'),
     timeFormat: (v) => ['24h', '12h'].includes(v) ? v : bad('Formato de hora'),
+    // Acessibilidade (Configurações > Acessibilidade): contraste reforçado e links sempre sublinhados.
+    contrast: (v) => ['normal', 'high'].includes(v) ? v : bad('Contraste'),
+    underlineLinks: (v) => bool(v, 'Sublinhar links'),
+  },
+  // Quem pode falar com você. Conferido no servidor ao pedir amizade e ao abrir conversa nova.
+  privacy: {
+    friendRequests: (v) => ['everyone', 'servers', 'none'].includes(v) ? v : bad('Pedidos de amizade'),
+    dms: (v) => ['servers', 'friends'].includes(v) ? v : bad('Mensagens diretas'),
+  },
+  // Categorias de notificação da conta (o modo de cada aparelho continua em push_subscriptions.mode).
+  notifications: {
+    dms: (v) => bool(v, 'Notificar mensagens diretas'),
+    friendRequests: (v) => bool(v, 'Notificar pedidos de amizade'),
   },
   activity: {
     share: (v) => bool(v, 'Mostrar atividade'),
@@ -48,6 +61,18 @@ export function readSettings(raw) {
     }
   }
   return out;
+}
+
+/** Privacidade com os padrões: qualquer pessoa pode pedir amizade; conversas novas de amigos e de quem divide servidor. */
+export function privacyOf(raw) {
+  const p = readSettings(raw).privacy || {};
+  return { friendRequests: p.friendRequests || 'everyone', dms: p.dms || 'servers' };
+}
+
+/** Categorias de notificação com os padrões (tudo ligado). */
+export function notifyOf(raw) {
+  const n = readSettings(raw).notifications || {};
+  return { dms: n.dms !== false, friendRequests: n.friendRequests !== false };
 }
 
 /**

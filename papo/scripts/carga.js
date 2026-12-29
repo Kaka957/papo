@@ -19,10 +19,12 @@ class Vu {
   constructor(base, n) {
     this.base = base;
     this.ip = `10.${(n >> 16) & 255}.${(n >> 8) & 255}.${n & 255}`;
-    this.cookie = '';
+    this.jar = new Map(); // cookies como um navegador: a sessão e o cookie do aparelho ficam lado a lado
     this.csrf = '';
     this.connId = '';
   }
+
+  get cookie() { return [...this.jar].map(([k, v]) => `${k}=${v}`).join('; '); }
 
   async req(method, p, body) {
     const h = { 'X-Papo': '1', 'X-Forwarded-For': this.ip };
@@ -32,9 +34,12 @@ class Vu {
     if (body !== undefined) h['Content-Type'] = 'application/json';
     const t0 = performance.now();
     const res = await fetch(this.base + p, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) });
+    // Antes guardava só o ÚLTIMO cookie recebido: desde o cookie do aparelho (moderação), o da sessão se perdia no
+    // cadastro e todo pedido seguinte dava 401.
     for (const c of res.headers.getSetCookie?.() || []) {
       const [pair] = c.split(';');
-      this.cookie = pair;
+      const i = pair.indexOf('=');
+      if (i > 0) this.jar.set(pair.slice(0, i), pair.slice(i + 1));
     }
     const text = await res.text();
     let data = null;

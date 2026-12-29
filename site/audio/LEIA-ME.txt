@@ -1,0 +1,48 @@
+MÚSICA DO SITE DO PAPO
+======================
+
+Faixa em uso
+------------
+Título:   Brazilian Phonk
+Artista:  SolarFLEX (perfil no Pixabay: https://pixabay.com/users/solarflex-54712313/)
+Origem:   Pixabay, faixa 558230
+          https://pixabay.com/music/phonk-brazilian-phonk-558230/
+Arquivo:  solarflex-brazilian-phonk-phonk-558230.mp3
+          MP3, 256 kbps, 44,1 kHz, 63,5 segundos, 2.032.117 bytes
+          SHA-256: ed457ce008954cef3ec9f1d7f6322d1eb537bbe8f40a16c897a39811a0630eb8
+          O arquivo é o enviado pelo proprietário, sem nenhuma alteração.
+
+Licença
+-------
+Pixabay Content License
+  Resumo:          https://pixabay.com/service/license-summary/
+  Termos completos: https://pixabay.com/service/terms/ (versão de 20 de outubro de 2026)
+Conferido em 22/12/2026 na página da faixa: "Free for use under the Pixabay Content License".
+
+- Atribuição: não é obrigatória, mas o Pixabay pede e agradece. O player mostra
+  "Música: SolarFLEX via Pixabay", com link para a página da faixa. Não remova esse crédito.
+- Content ID: a página da faixa mostra "Content ID Registered". Isso significa que pode
+  haver reivindicações automáticas (por exemplo, se um vídeo do site com a música for
+  publicado no YouTube), mesmo com uso permitido. Ausência de reivindicações NÃO é garantida.
+  O Pixabay orienta contestar com o título, o link da faixa e o link da licença, e oferece
+  um certificado de licença para faixas registradas no Content ID.
+  Atenção: a seção 11 dos Termos diz que, ao saber de uma reivindicação sobre um conteúdo,
+  é preciso parar de usá-lo imediatamente.
+- Uso proibido: vender ou distribuir a faixa "de forma avulsa" (o arquivo sozinho, sem
+  fazer parte de uma obra maior). O site usa a faixa como música de fundo, e o link de
+  crédito aponta para o Pixabay, não para o arquivo.
+
+Comprovante de obtenção
+-----------------------
+Guarde fora do site (esta pasta é pública) o comprovante do download feito no Pixabay:
+o certificado de licença da faixa, a data do download e a conta usada.
+Ele não foi incluído aqui porque pode conter dados pessoais.
+
+Como trocar a música
+--------------------
+1. Coloque o novo MP3 nesta pasta (site/audio/). Use só faixas com licença que permita
+   uso em site, e guarde a licença e o comprovante.
+2. Em site/config.js, no bloco "music", troque "src" (caminho do arquivo), "title",
+   "artist", "creditText" e "creditUrl".
+3. Apague o MP3 antigo desta pasta e atualize este arquivo.
+Para tirar o player do site, apague o bloco "music" de site/config.js.

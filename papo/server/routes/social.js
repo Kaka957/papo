@@ -4,6 +4,7 @@ import { fail, limit, limiters } from '../http.js';
 import * as v from '../validate.js';
 import { publicUser, pair, blockedEitherWay } from '../model.js';
 import { emitToUsers } from '../realtime.js';
+import { privacyOf } from '../settings.js';
 
 const MAX_FRIENDS = 1000;
 const MAX_PENDING = 100;
@@ -66,6 +67,16 @@ export default function register(r) {
     limit(limiters.social, 'fr:' + ctx.user.id, 'Muitas solicitações. Aguarde um pouco.');
     const me = ctx.user.id;
     const target = await resolveTarget(await ctx.body(), me);
+    // Quem pode enviar pedidos (Configurações > Privacidade e segurança). Vale só para pedido novo: se a pessoa já
+    // tinha pedido você, aceitar continua possível. Conferido antes do bloqueio, para a resposta não revelar se
+    // ela bloqueou você.
+    if (!(await friendRow(me, target.id))) {
+      const who = privacyOf(target.settings).friendRequests;
+      if (who === 'none') fail(403, 'Esta pessoa não está recebendo pedidos de amizade.');
+      if (who === 'servers' && !(await get('SELECT 1 FROM members x JOIN members y ON x.server_id = y.server_id WHERE x.user_id = ? AND y.user_id = ? LIMIT 1', me, target.id))) {
+        fail(403, 'Esta pessoa só recebe pedidos de amizade de quem participa de um servidor em comum.');
+      }
+    }
     // Mesma resposta para "bloqueado" e "não encontrado": não revela quem bloqueou quem.
     if (await blockedEitherWay(me, target.id)) fail(403, 'Não foi possível enviar a solicitação para este usuário.');
     const [x, y] = pair(me, target.id);

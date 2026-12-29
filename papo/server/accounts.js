@@ -7,6 +7,8 @@ import { serverMemberIds, relatedUserIds } from './model.js';
 import { removeFile } from './uploads.js';
 import { clearActivity } from './activity.js';
 import * as voice from './voice.js';
+import { cancelBeforeDelete } from './billing.js';
+import { HELD_FILES_SQL, heldCutoff } from './reports.js';
 
 /**
  * Exclui a conta de verdade (LGPD art. 18, VI). Apaga em cascata: sessões, mensagens, reações, menções, amizades,
@@ -15,9 +17,13 @@ import * as voice from './voice.js';
  * ela são removidos do armazenamento. No histórico administrativo, o nome dela vira "conta excluída #id".
  *
  * Fica (obrigação legal / segurança): os registros de acesso (Marco Civil, art. 15 — apagados sozinhos depois do
- * prazo de ACCESS_LOG_DAYS) e as denúncias (cópia do conteúdo denunciado, para apuração).
+ * prazo de ACCESS_LOG_DAYS), as denúncias (cópia do conteúdo denunciado, para apuração) com os anexos da mensagem
+ * denunciada (guardados enquanto a denúncia está aberta e por 180 dias depois da decisão; a limpeza apaga depois) e os
+ * registros de pagamento do Papo Plus, sem a conta (contabilidade e contestações).
+ * Assinatura do Plus em andamento é cancelada no provedor ANTES; se não der, nada é excluído (erro 409).
  */
 export async function deleteAccount(uid) {
+  await cancelBeforeDelete(uid);
   voice.leave(uid);
   clearActivity(uid);
   const owned = (await all('SELECT id FROM servers WHERE owner_id = ?', uid)).map((s) => s.id);
@@ -28,12 +34,14 @@ export async function deleteAccount(uid) {
   for (const sid of owned) {
     for (const c of await all("SELECT id FROM channels WHERE server_id = ? AND type = 'voice'", sid)) voice.kickFromChannel(c.id);
   }
-  // Arquivos do usuário (avatar, banner, anexos). Ícones de servidores que continuam existindo são mantidos.
+  // Arquivos do usuário (avatar, banner, anexos). Ícones de servidores que continuam existindo são mantidos, e os
+  // anexos guardados como evidência de uma denúncia também (sem dono: a limpeza apaga quando o prazo acabar).
   const files = (await all(
     `SELECT id FROM uploads WHERE owner_id = ? AND id NOT IN (
        SELECT icon FROM servers WHERE icon IS NOT NULL AND owner_id != ?
-       UNION SELECT banner FROM servers WHERE banner IS NOT NULL AND owner_id != ?)`,
-    uid, uid, uid,
+       UNION SELECT banner FROM servers WHERE banner IS NOT NULL AND owner_id != ?)
+     AND id NOT IN (${HELD_FILES_SQL})`,
+    uid, uid, uid, heldCutoff(),
   )).map((x) => x.id);
   await tx(async () => {
     for (const sid of owned) await run('DELETE FROM servers WHERE id = ?', sid);

@@ -115,12 +115,12 @@ export const clearSecurityDedupe = () => recent.clear();
 
 // ------------------------------------------------------------------ histórico administrativo
 const label = (u) => (u ? `@${u.username}` : '—');
-export async function adminLog(actor, action, target, { reason = null, detail = '', result = 'ok' } = {}) {
+export async function adminLog(actor, action, target, { reason = null, detail = '', result = 'ok', caseId = null } = {}) {
   await run(
-    `INSERT INTO admin_actions (admin_id, admin_label, action, target_id, target_label, reason, detail, result, created_at)
-     VALUES (?,?,?,?,?,?,?,?,?)`,
+    `INSERT INTO admin_actions (admin_id, admin_label, action, target_id, target_label, reason, detail, result, case_id, created_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?)`,
     actor?.id ?? null, actor ? label(actor) : 'sistema', action, target?.id ?? null, target ? label(target) : null,
-    reason ? String(reason).slice(0, 500) : null, typeof detail === 'string' ? detail : JSON.stringify(detail), result, Date.now(),
+    reason ? String(reason).slice(0, 500) : null, typeof detail === 'string' ? detail : JSON.stringify(detail), result, caseId, Date.now(),
   );
 }
 

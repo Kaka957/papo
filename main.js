@@ -10,6 +10,7 @@ const path = require('node:path');
 const net_ = require('node:net');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
+const os = require('node:os');
 const { fileURLToPath } = require('node:url');
 const { resolveAppUrl, OFFICIAL_SERVER } = require('./desktop/appurl.js');
 const { setupUpdater } = require('./desktop/updater.js');
@@ -17,6 +18,9 @@ const { ActivityDetector } = require('./desktop/activity.js');
 
 const LOCAL_MODE = !app.isPackaged && (process.argv.includes('--local') || process.env.PAPO_LOCAL === '1');
 const PAGES_DIR = path.join(__dirname, 'desktop', 'pages');
+// Cor da janela antes de a página pintar (evita o clarão): o fundo do tema padrão nos tokens (--bg-0 e, no seletor
+// de tela, --bg-2 de papo/public/css/tokens.css). O teste desktop/test/design-tokens.test.js confere os valores.
+const WINDOW_BG = { main: '#0b0e14', picker: '#151a23' };
 
 let win = null;
 let child = null; // servidor local (só no modo de desenvolvimento)
@@ -238,23 +242,39 @@ function startLocalServer(port) {
 // ------------------------------------------------------------------ permissões e compartilhamento de tela
 function originOf(url) { try { return new URL(url).origin; } catch { return ''; } }
 
+// Som do computador no compartilhamento (Friend-PC, Etapa 10). O Chromium do Electron captura o som de TODO o
+// Windows ("loopback"), inclusive o que o próprio Papo toca: as vozes das outras pessoas da chamada voltariam para
+// elas como eco. O dispositivo "loopbackWithoutChrome" usa a captura por processo do Windows (WASAPI process loopback,
+// modo "excluir esta árvore de processos") e deixa de fora tudo o que sai do Papo. Medido neste projeto: o som do
+// próprio Papo cai de -45 dB ("loopback") para o ruído de fundo (-88 dB), e o de outro programa continua (-30 dB).
+// A captura por processo existe a partir do Windows 10 versão 2004 (build 19041); antes disso o som não é oferecido.
+// O valor não está nos tipos do Electron (só "loopback"/"loopbackWithMute"): é o id do dispositivo do Chromium, que o
+// Electron repassa. O teste desktop/test/friendpc.e2e.mjs mede a exclusão de verdade a cada versão do Electron.
+const SYSTEM_AUDIO_DEVICE = 'loopbackWithoutChrome';
+const WIN_BUILD = process.platform === 'win32' ? Number(String(os.release()).split('.')[2]) || 0 : 0;
+const SYSTEM_AUDIO_OK = WIN_BUILD >= 19041;
+const systemAudioCaps = () => (SYSTEM_AUDIO_OK
+  ? { systemAudio: 'exclude-self', reason: '' }
+  : { systemAudio: 'unsupported', reason: process.platform === 'win32' ? 'Enviar o som do computador exige o Windows 10 versão 2004 ou mais recente.' : 'Enviar o som do computador só funciona no Windows.' });
+
 // Seletor de compartilhamento (janela local, modal sobre o Papo). Só uma escolha por vez.
-let picker = null; // { win, sources: Map(id -> DesktopCapturerSource), resolve }
-function pickScreenSource() {
+let picker = null; // { win, sources: Map(id -> DesktopCapturerSource), resolve, audioRequested }
+function pickScreenSource({ audioRequested = false } = {}) {
   if (picker) { picker.win.focus(); return Promise.resolve(null); }
   return new Promise((resolve) => {
     const pw = new BrowserWindow({
       parent: win || undefined, modal: !!win, show: false, width: 860, height: 620, minWidth: 560, minHeight: 440,
-      backgroundColor: '#13141c', title: 'Compartilhar tela — Papo', icon: path.join(__dirname, 'build', 'icon.png'),
+      backgroundColor: WINDOW_BG.picker, title: 'Compartilhar tela — Papo', icon: path.join(__dirname, 'build', 'icon.png'),
       minimizable: false, maximizable: false, autoHideMenuBar: true,
       webPreferences: { preload: path.join(__dirname, 'desktop', 'picker-preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, devTools: OWNER },
     });
     pw.removeMenu();
-    picker = { win: pw, sources: new Map(), resolve };
-    const end = (source) => {
+    picker = { win: pw, sources: new Map(), resolve, audioRequested: !!audioRequested };
+    // end({ source, audio }) ao compartilhar; end(null) ao cancelar.
+    const end = (choice) => {
       if (!picker || picker.win !== pw) return;
       picker = null;
-      resolve(source || null);
+      resolve(choice?.source ? choice : null);
       if (!pw.isDestroyed()) pw.close();
     };
     picker.end = end;
@@ -289,7 +309,14 @@ pickerHandle('papo:picker:sources', async () => {
     };
   });
 });
-pickerHandle('papo:picker:choose', (id) => { const s = picker.sources.get(id); if (s) picker.end(s); return !!s; });
+// O que o seletor precisa saber para mostrar (ou não) a opção do som do computador.
+pickerHandle('papo:picker:info', () => ({ audio: { requested: picker.audioRequested, ...systemAudioCaps() } }));
+// O som só vai junto quando o site pediu, o Windows permite e a pessoa deixou a opção marcada no seletor.
+pickerHandle('papo:picker:choose', (id, opts) => {
+  const s = picker.sources.get(String(id || ''));
+  if (s) picker.end({ source: s, audio: !!(opts && opts.audio === true) && picker.audioRequested && SYSTEM_AUDIO_OK });
+  return !!s;
+});
 pickerHandle('papo:picker:cancel', () => { picker.end(null); return true; });
 
 function setupSession() {
@@ -315,14 +342,18 @@ function setupSession() {
     const finish = (arg) => { if (done) return; done = true; try { callback(arg); } catch { /* ignorar */ } };
     if (originOf(request.securityOrigin || '') !== appOrigin) return finish({});
     try {
-      const source = await pickScreenSource();
-      if (!source) return finish({});
-      const res = { video: source };
-      if (request.audioRequested) res.audio = 'loopback';
+      const choice = await pickScreenSource({ audioRequested: !!request.audioRequested });
+      if (!choice) return finish({});
+      const res = { video: choice.source };
+      // Nunca "loopback" puro (traria o eco das vozes da chamada): ou o som sem o Papo, ou nenhum som.
+      if (choice.audio) res.audio = SYSTEM_AUDIO_DEVICE;
       finish(res);
     } catch { finish({}); }
   }, { useSystemPicker: false });
 }
+// O site do Papo pergunta se este app sabe enviar o som do computador sem o eco da chamada (versões antigas do app
+// não respondem: o site então não pede som). Só o servidor do Papo aberto na janela pode perguntar.
+appHandle('papo:screen:caps', () => systemAudioCaps());
 
 // ------------------------------------------------------------------ bandeja do sistema
 // Fechar a janela NÃO encerra o Papo: ele fica na bandeja (ao lado do relógio) para continuar avisando de novas mensagens.
@@ -378,7 +409,7 @@ function setupMenu() {
 function createWindow() {
   win = new BrowserWindow({
     width: 1200, height: 800, minWidth: 800, minHeight: 560,
-    backgroundColor: '#20212e',
+    backgroundColor: WINDOW_BG.main,
     icon: path.join(__dirname, 'build', 'icon.png'),
     autoHideMenuBar: true,
     show: !process.argv.includes('--hidden'), // iniciado com o Windows: abre direto na bandeja

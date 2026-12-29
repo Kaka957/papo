@@ -77,7 +77,8 @@ firewall e o timer de backup.
 
 1. **Crie sua conta** em `https://app.SEU-DOMINIO/cadastro`.
 2. **Torne-se o proprietário** (controle total, protegido contra outros administradores) e use o painel do app
-   (Configurações → Painel administrativo) para Papo Plus, banimentos, exclusões e histórico. Não há cobrança embutida.
+   (Configurações → Painel administrativo) para Papo Plus, banimentos, exclusões e histórico. A assinatura do Plus pelo
+   app está preparada mas **desligada** (sem provedor de pagamento configurado); veja `docs/PAPO-PLUS.md`.
    - Docker: `docker compose exec app node scripts/admin.js tornar-dono SEU_USUARIO`
    - systemd: `sudo -u papo bash -c 'set -a; . /etc/papo/papo.env; set +a; cd /opt/papo/papo && node scripts/admin.js tornar-dono SEU_USUARIO'`
    - sem terminal (Render): `OWNER_USER_ID=<seu ID>` nas variáveis do serviço (veja a seção 5.1).
@@ -118,12 +119,56 @@ Variáveis a conferir no painel do Render (Environment) **antes do próximo depl
 | `ADMIN_USER_IDS` | opcional: IDs de outros administradores (o proprietário também pode nomeá-los pelo painel) |
 | `ACTIVITY_ART` | opcional: `off` desliga as capas de jogos do Rich Presence (padrão: ligado) |
 | `TURN_URLS` + `TURN_USERNAME`/`TURN_PASSWORD` (ou `TURN_SECRET`) | opcional: um serviço TURN, para chamadas atrás de NAT restrito |
+| `PUSH_ALLOWED_HOSTS` | opcional (Etapa 11): **não defina** no uso normal. Sem ela, as notificações push só vão para os serviços de push conhecidos (Google, Mozilla, Microsoft, Apple). Defini-la **substitui** essa lista (nomes separados por vírgula; `.dominio` vale para subdomínios) |
 
 As migrations `007_moderacao.sql` (proprietário, banimentos, histórico administrativo, sinais de aparelho/IP) e
 `008_molduras.sql` (coluna `users.avatar_frame`, das molduras de perfil) rodam sozinhas na subida; não apaga nem altera dados existentes. `GET /api/health` mostra `storage` (deve ser `db`). No primeiro deploy, imagens enviadas ao servidor antigo desde o último
 reinício dele voltam ao padrão (o disco novo não as tem) e precisam ser enviadas de novo uma vez; detalhes em
 [ATUALIZACAO-FINAL.md](ATUALIZACAO-FINAL.md#10-armazenamento-persistente-de-avatares-e-banners--conclusão-e-compatibilidade-com-o-banco-existente). O tamanho do banco cresce com os arquivos: acompanhe o limite do seu plano de
 PostgreSQL; com muitos anexos grandes, prefira `STORAGE=s3`.
+
+As migrations seguintes também rodam sozinhas na subida e só **acrescentam** colunas, tabelas e índices: `009`/`010`
+(sessões e notificações), `011_plus_cobranca.sql` (Papo Plus pago, desligado sem provedor) e
+`012_denuncias_atividades_envio.sql` (central de denúncias, moderador do Papo, registro de atividades dos servidores e
+`nonce` das mensagens; detalhes em [MODERACAO.md](MODERACAO.md)). Na `012`, as denúncias já existentes **não são apagadas**:
+a limpeza periódica as agrupa em casos depois da subida. Faça o backup do banco antes, como em qualquer atualização.
+Nenhuma delas foi aplicada no servidor oficial: foram testadas só em bancos de teste (`upgrade.test.js` parte do banco da
+versão publicada).
+
+**Friend-PC (Etapa 10): sem migration e sem variável nova.** O estado da transmissão (som, interação, bloqueios) fica só na
+memória da sala de voz, como o resto da chamada. Publicar tem duas partes independentes:
+- **servidor + site do app** (um deploy comum): entrega a barra da transmissão, o som pelo navegador, o ponteiro e as
+  marcações para todo mundo, inclusive para quem usa o app do Windows antigo (que abre o servidor);
+- **um instalador novo do app do Windows**: só ele traz o seletor com "Incluir o som do computador" e a captura que deixa o
+  próprio Papo de fora (`main.js`, `desktop/preload.js`, `desktop/picker-preload.js`, `desktop/pages/picker.*`). Quem
+  continuar no app antigo compartilha a tela normalmente, sem som, e o Papo avisa para atualizar. A versão do instalador
+  (hoje `2.1.0` em `package.json`) **não foi alterada**: definir o número e gerar o instalador é parte da publicação.
+Antes de publicar, faça o teste manual de [FRIEND-PC.md](FRIEND-PC.md#como-testar) entre dois computadores de verdade.
+
+**Auditoria final (Etapa 11): sem migration e sem variável obrigatória nova.** As correções (push só para serviços
+conhecidos, "Sair" derruba as abas abertas da mesma sessão, carga inicial em lote, compressão dos arquivos do site, ícone/banner
+animado de servidor respeitando o Plus) entram com o deploy comum. Depois do deploy, inscrições de push antigas que apontem para
+endereços fora da lista deixam de receber avisos (não há nenhuma esperada: os navegadores só geram endereços dos serviços da
+lista). A lista completa de bloqueadores, o procedimento de publicação passo a passo e a lista de conferência de lançamento estão
+em [RELATORIO-FINAL.md](RELATORIO-FINAL.md).
+
+**PWA e central de downloads (etapa final): sem migration e sem variável obrigatória nova.** Entram com dois deploys comuns e
+independentes:
+- **servidor + app** (Render): manifesto com os ícones da identidade oficial, Service Worker seguro, página "Sem conexão"
+  (`/offline.html`), página `/instalar` (como instalar no Android, no iPhone e no computador) e o aviso "Uma versão nova do PAPO
+  está disponível". `PAPO_BUILD_ID` é opcional: sem ela, o servidor calcula a versão pelo conteúdo de `public/`;
+- **site** (Vercel): a central de downloads com Windows (última release do GitHub), Android e iPhone. Os cartões do celular
+  levam a `<appUrl>/instalar`, com `appUrl` de `site/config.js`: se o app mudar de domínio, troque ali.
+Instalar no celular exige HTTPS (o Render e a Vercel já servem em HTTPS). O `sw.js` publicado hoje só cuida das notificações e
+não guarda nada em cache, então não há conteúdo antigo para limpar: quem já abriu o PAPO no navegador recebe o Service Worker
+novo na visita seguinte ao deploy. Antes de anunciar, faça os testes em aparelho de verdade listados em
+[RELATORIO-PWA-DOWNLOADS.md](RELATORIO-PWA-DOWNLOADS.md).
+
+**Versão do instalador:** a 2.1.0 já está publicada no GitHub Releases (conferido em 2026-12-29: v2.1.0 é a Latest, com
+`latest.yml`). O código do app do Windows mudou depois dela (Friend-PC), mas `package.json` continua em `2.1.0`. Antes de gerar
+o próximo instalador, a equipe precisa escolher um número **maior** — com o mesmo número, a atualização automática não
+oferece a versão nova a ninguém. Lembrete de [DESKTOP.md](DESKTOP.md): a 2.1.0 publicada foi gerada sem endereço de
+atualização, então quem a tem instala a próxima **manualmente uma vez**.
 
 ## 6. Migrar dados de um Papo antigo (SQLite) para o servidor central
 
@@ -186,6 +231,8 @@ atualização (`restore.sh`). Não há migrations "down": por isso o backup ante
 - [ ] Termos/Privacidade preenchidos e revisados por advogado; e-mail de denúncias funcionando
 - [ ] Monitor externo configurado e alerta testado
 - [ ] Instalador publicado; `latest.json` correto; SHA-256 conferido
+- [ ] Friend-PC entre **dois computadores**: tela e som do app do Windows chegam, a própria voz não volta, ponteiro e marcações funcionam
+- [ ] PAPO instalado num **Android (Chrome)** e num **iPhone (Safari)** de verdade: ícone e nome certos, abre sem a barra do navegador, entrar, sair, voltar, aviso de versão nova ([RELATORIO-PWA-DOWNLOADS.md](RELATORIO-PWA-DOWNLOADS.md))
 
 ## 11. O que foi e não foi testado
 

@@ -215,7 +215,7 @@ function artEl(a, compact) {
   return box;
 }
 
-/** Cartão completo (perfil, "Ativo agora"): imagem, tipo, nome, detalhes, tempo ao vivo ou barra da música. */
+/** Cartão completo (perfil, "Acontecendo agora"): imagem, tipo, nome, detalhes, tempo ao vivo ou barra da música. */
 export function activityCard(a, { compact = false } = {}) {
   if (!a) return null;
   const head = a.type === 'custom' ? 'Atividade' : typeLabel(a.type) + (a.app && a.type !== 'playing' ? ` no ${a.app}` : '');

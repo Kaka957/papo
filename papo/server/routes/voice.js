@@ -10,7 +10,7 @@ const ringing = new Map(); // channelId -> timeout
 
 export default function register(r) {
   r.get('/api/events', async (ctx) => {
-    openStream(ctx.req, ctx.res, ctx.user.id);
+    openStream(ctx.req, ctx.res, ctx.user.id, ctx.session.hash);
   });
 
   r.get('/api/rtc/config', async (ctx) => ({
@@ -34,8 +34,15 @@ export default function register(r) {
       const other = (await dmMemberIds(channel.id)).find((id) => id !== ctx.user.id);
       if (other && await blockedEitherWay(ctx.user.id, other)) fail(403, 'Não é possível ligar para este usuário.');
     }
-    const res = voice.join(channel, ctx.user.id, conn.id, { muted: b.muted === true, deafened: b.deafened === true, rtcSession: b.rtcSession, bypassLimit: !!(channelPerms & CHANNEL_PERM.BYPASS_USER_LIMIT) });
-    if (res.full) fail(409, channel.type === 'dm' ? 'A chamada já está cheia.' : 'Este canal de voz está cheio (máximo de participantes atingido).');
+    // Sem "Falar" a pessoa entra muda (antes entrava com o microfone ligado mesmo sem a permissão).
+    const canSpeak = !!(channelPerms & CHANNEL_PERM.SPEAK);
+    const res = voice.join(channel, ctx.user.id, conn.id, { muted: b.muted === true || !canSpeak, deafened: b.deafened === true, rtcSession: b.rtcSession, bypassLimit: !!(channelPerms & CHANNEL_PERM.BYPASS_USER_LIMIT) });
+    if (res.full) {
+      if (channel.type === 'dm') fail(409, 'A chamada já está cheia.');
+      fail(409, res.hardLimit
+        ? `Este canal de voz está cheio: as chamadas do Papo aceitam no máximo ${res.hardLimit} pessoas ao mesmo tempo.`
+        : 'Este canal de voz está cheio (limite de pessoas do canal atingido).');
+    }
     // Chamada em DM: toca para quem ainda não entrou.
     if (channel.type === 'dm' && !res.rejoined) {
       const inRoom = new Set(res.participants.map((p) => p.userId));
@@ -61,7 +68,11 @@ export default function register(r) {
       fps: Math.min(channel.screen_fps || 30, tierScreen.fps || 60),
       bitrate: Math.min(channel.screen_bitrate || 6000000, tierScreen.bitrate || 50000000),
     };
-    return { channelId: channel.id, participants: res.participants, rejoined: !!res.rejoined, iceServers: voice.iceServers(ctx.user.id), screen, audio: { bitrate: channel.audio_bitrate || 64000, codec: channel.audio_codec || 'auto', noiseCancellation: !!channel.noise_cancellation } };
+    return {
+      channelId: channel.id, participants: res.participants, rejoined: !!res.rejoined, iceServers: voice.iceServers(ctx.user.id), screen,
+      audio: { bitrate: channel.audio_bitrate || 64000, codec: channel.audio_codec || 'auto', noiseCancellation: !!channel.noise_cancellation },
+      myPerms: channelPerms, // o app usa para saber se pode falar, ligar a câmera e compartilhar a tela
+    };
   });
 
   r.post('/api/voice/leave', async (ctx) => {
@@ -92,6 +103,12 @@ export default function register(r) {
       const active = voice.roomUsers(channel.id).filter((p) => p.screen && p.userId !== ctx.user.id).length;
       if (active >= (channel.screen_user_limit || 2)) fail(409, 'Este canal atingiu o limite de transmissões simultâneas.');
     }
+    // Friend-PC: som do computador e interação só existem DENTRO de uma transmissão da própria pessoa. Ninguém liga
+    // (ou desliga) essas opções na transmissão de outra pessoa: esta rota só mexe no estado de quem chama.
+    const sharing = b.screen === true || (b.screen !== false && current.screen);
+    if ((b.screenAudio === true || b.screenInteract === true) && !sharing) fail(409, 'Comece a compartilhar a tela primeiro.');
+    if (b.screenAudio === true && !(channelPerms & CHANNEL_PERM.STREAM)) fail(403, 'Você não tem permissão para compartilhar a tela.');
+    if ('screenBlocked' in b && (!Array.isArray(b.screenBlocked) || b.screenBlocked.length > voice.MAX_SCREEN_BLOCKED)) fail(400, 'Lista de bloqueios inválida.');
     if (b.video === true && !(channelPerms & CHANNEL_PERM.VIDEO)) fail(403, 'Você não tem permissão para ativar vídeo.');
     if (b.muted === false && !(channelPerms & CHANNEL_PERM.SPEAK)) fail(403, 'Você não tem permissão para falar neste canal.');
     const s = voice.update(ctx.user.id, b);

@@ -7,13 +7,15 @@
 //   PAPO_API_URL      servidor embutido no instalador. Sem isso, o app usa o servidor oficial (desktop/appurl.js: OFFICIAL_SERVER).
 //   PAPO_LOCK_SERVER  1 = o app só abre esse servidor (ignora PAPO_API_URL na hora de abrir). Exige PAPO_API_URL.
 //   PAPO_ADMIN_KEY_HASH  hash (SHA-256, 64 letras/números) da senha do dono: libera o menu e as ferramentas do dono. Gere com: npm run chave-dono -- SUA_SENHA
-//   PAPO_UPDATE_URL   pasta https onde ficam latest.yml + instalador (liga a atualização automática).
+//   PAPO_UPDATE_URL   de onde o app instalado busca atualizações (pasta https com latest.yml + instalador), ou "off".
+//                     Sem isso: build oficial (sem PAPO_API_URL) usa o canal oficial, o GitHub Releases do projeto
+//                     (desktop/updater.js: OFFICIAL_UPDATE_URL); build para outro servidor fica sem atualização automática.
 // Argumento: --dir  só empacota a pasta (dist/win-unpacked), sem gerar instaladores (mais rápido, para testes).
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { normalizeAppUrl, OFFICIAL_SERVER } = require('../desktop/appurl.js');
-const { normalizeUpdateUrl } = require('../desktop/updater.js');
+const { resolveBuildUpdateUrl } = require('../desktop/updater.js');
 
 const root = path.join(__dirname, '..');
 const cfgFile = path.join(root, 'app-config.json');
@@ -25,10 +27,9 @@ if (process.env.PAPO_API_URL) {
   try { cfg.appUrl = normalizeAppUrl(process.env.PAPO_API_URL); } catch (e) { die('PAPO_API_URL: ' + e.message); }
   if (/^http:/.test(cfg.appUrl)) console.warn('AVISO: o servidor embutido usa http://localhost: serve só para testes, não para distribuir.');
 }
-if (process.env.PAPO_UPDATE_URL) {
-  cfg.updateUrl = normalizeUpdateUrl(process.env.PAPO_UPDATE_URL);
-  if (!cfg.updateUrl) die('PAPO_UPDATE_URL precisa ser um endereço https (ex.: https://papo.seudominio.com.br/downloads).');
-}
+let update;
+try { update = resolveBuildUpdateUrl(process.env); } catch (e) { die(e.message); }
+cfg.updateUrl = update.url;
 if (process.env.PAPO_LOCK_SERVER === '1') {
   if (!cfg.appUrl) die('PAPO_LOCK_SERVER=1 exige PAPO_API_URL.');
   cfg.lockServer = true;
@@ -45,7 +46,12 @@ if (process.argv.includes('--dir')) args.push('--dir');
 if (cfg.updateUrl) args.push('-c.publish.provider=generic', `-c.publish.url=${cfg.updateUrl}`);
 
 console.log('Servidor embutido :', cfg.appUrl || `(nenhum: usa o servidor oficial ${OFFICIAL_SERVER})`);
-console.log('Atualização auto. :', cfg.updateUrl || '(desligada)');
+console.log('Atualização auto. :', {
+  official: `canal oficial (GitHub Releases): ${cfg.updateUrl}`,
+  env: cfg.updateUrl,
+  off: '(desligada: PAPO_UPDATE_URL=off)',
+  'custom-server': '(desligada: build para outro servidor; defina PAPO_UPDATE_URL para ligar)',
+}[update.source]);
 console.log('Servidor travado  :', cfg.lockServer ? 'sim' : 'não');
 console.log('Menu do dono      :', cfg.adminKeyHash ? 'liberável com a senha do dono (PAPO_ADMIN_KEY)' : 'desligado para todos');
 

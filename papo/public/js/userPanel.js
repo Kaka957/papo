@@ -1,9 +1,9 @@
-// Painel do usuário (canto inferior esquerdo): avatar com moldura e balão de status, nome, identificação, atividade,
-// status, áudio e atalhos para o perfil e as configurações. Tudo aqui usa funções que já existem no Papo.
+// Painel do usuário (abre pelo seu avatar, no pé da doca): avatar com moldura, nome, identificação, etiqueta de status,
+// atividade, status, áudio e atalhos para o perfil e as configurações. Tudo aqui usa funções que já existem no Papo.
 import { h, icon, clear } from './dom.js';
 import { S, PRESENCE_LABEL, on } from './state.js';
-import { PATCH, fileUrl } from './api.js';
-import { avatarEl, popout, toast, toastError, plusBadge, promptDialog } from './ui.js';
+import { PATCH } from './api.js';
+import { avatarEl, popout, toast, toastError, plusBadge, promptDialog, profileBanner } from './ui.js';
 import { activityCard, getManual, setManual } from './activity.js';
 import * as voice from './voice.js';
 
@@ -20,8 +20,8 @@ export const presenceOf = (u) => (u?.id === S.me?.id
   : (u?.presence || 'offline'));
 
 /**
- * Balão de pensamento sobre o avatar: mostra o status personalizado (ou, no seu próprio painel, o seu estado).
- * Fica no canto de cima do avatar, sem cobrir a foto. onClick = editável (botão).
+ * Etiqueta de status (Etapa 12; antes, um balão de pensamento sobre o avatar): o status personalizado (ou, no seu
+ * próprio painel, o seu estado) numa etiqueta ao lado do nome, com o sinal de presença. onClick = editável (botão).
  */
 export function statusBubble(u, { onClick = null, own = false } = {}) {
   const custom = (u.customStatus || '').trim();
@@ -35,23 +35,15 @@ export function statusBubble(u, { onClick = null, own = false } = {}) {
     attrs: { 'data-testid': 'status-bubble', 'aria-label': (custom ? 'Status: ' : 'Estado: ') + text + (onClick ? ' — clique para mudar' : ''), 'data-tip': onClick ? (custom ? 'Editar status personalizado' : 'Definir um status personalizado') : (custom.length > 36 ? custom : null) },
     on: onClick ? { click: onClick } : null,
   },
-  h('span', { class: 'sb-body' }, h('span', { class: 'sb-dot', attrs: { 'aria-hidden': 'true' } }), h('span', { class: 'sb-text', text })),
-  h('span', { class: 'sb-tail t1', attrs: { 'aria-hidden': 'true' } }),
-  h('span', { class: 'sb-tail t2', attrs: { 'aria-hidden': 'true' } }));
+  h('span', { class: 'sb-body' }, h('span', { class: 'sb-dot', attrs: { 'aria-hidden': 'true' } }), h('span', { class: 'sb-text', text })));
   return el;
-}
-
-/** Avatar + balão (o balão é posicionado em relação ao avatar). */
-export function avatarWithBubble(u, size, opts = {}, bubbleOpts = {}) {
-  const bubble = statusBubble(u, bubbleOpts);
-  return h('div', { class: ['avatar-bubble', bubble && 'with-bubble'], style: { '--av': size + 'px' } }, avatarEl(u, size, opts), bubble);
 }
 
 // ------------------------------------------------------------------ painel
 let current = null; // { close, el, off: [] }
 
 export async function editCustomStatus() {
-  const v = await promptDialog({ title: 'Definir status personalizado', label: 'O que está acontecendo?', value: S.me.customStatus, maxLength: 128, help: 'Aparece no balão sobre o seu avatar e abaixo do seu nome, para todos.' });
+  const v = await promptDialog({ title: 'Definir status personalizado', label: 'O que está rolando?', value: S.me.customStatus, maxLength: 128, help: 'Aparece ao lado do seu nome, para todos.' });
   if (v == null) return;
   try { const { user } = await PATCH('/api/me', { customStatus: v }); (await import('./profile.js')).setMe(user); } catch (e) { toastError(e); }
 }
@@ -82,22 +74,23 @@ function paint(body) {
   const presence = me.presenceSetting || 'online';
   const manual = getManual();
   clear(body);
-  const banner = h('div', { class: 'up-banner' });
-  if (me.banner) banner.append(h('img', { src: fileUrl(me.banner), alt: '' }));
-  else banner.style.setProperty('background', `linear-gradient(135deg, ${me.accentColor || '#6b62f6'}, color-mix(in srgb, ${me.accentColor || '#6b62f6'} 55%, #0d0e14))`);
+  // Mesmo banner do perfil (imagem ou a "aura" da cor do perfil), na altura do painel.
+  const banner = profileBanner(me, { size: 'panel', cls: 'up-banner' });
   // (append nativo do DOM escreveria "null" como texto: os opcionais são filtrados)
   body.append(...[
     banner,
+    // Cabeçalho de "cartão de visita": avatar à esquerda e, ao lado, nome, @usuário, ID e a etiqueta de status.
     h('div', { class: 'up-head' },
-      avatarWithBubble(me, 84, { presence: true, cls: 'up-avatar', still: false }, { own: true, onClick: () => editCustomStatus() })),
-    h('div', { class: 'up-id' },
-      h('div', { class: 'up-name', style: { color: me.plus && me.nameColor ? me.nameColor : null } }, h('span', { class: 'ellipsis', text: me.displayName }), me.plus ? plusBadge(true) : null),
-      h('div', { class: 'up-user' },
-        h('span', { text: '@' + me.username }),
-        h('button', {
-          class: 'up-chip', type: 'button', attrs: { 'data-tip': 'Copiar o ID da conta', 'data-testid': 'copy-id' },
-          on: { click: () => navigator.clipboard?.writeText(String(me.id)).then(() => toast('ID copiado.'), () => toast('ID da conta: ' + me.id)) },
-        }, 'ID ', h('strong', { text: String(me.id) })))),
+      avatarEl(me, 72, { presence: true, cls: 'up-avatar', still: false }),
+      h('div', { class: 'up-id' },
+        h('div', { class: 'up-name', style: { color: me.plus && me.nameColor ? me.nameColor : null } }, h('span', { class: 'ellipsis', text: me.displayName }), me.plus ? plusBadge(true) : null),
+        h('div', { class: 'up-user' },
+          h('span', { text: '@' + me.username }),
+          h('button', {
+            class: 'up-chip', type: 'button', attrs: { 'data-tip': 'Copiar o ID da conta', 'data-testid': 'copy-id' },
+            on: { click: () => navigator.clipboard?.writeText(String(me.id)).then(() => toast('ID copiado.'), () => toast('ID da conta: ' + me.id)) },
+          }, 'ID ', h('strong', { text: String(me.id) }))),
+        statusBubble(me, { own: true, onClick: () => editCustomStatus() }))),
     me.activity ? h('div', { class: 'up-activity' }, activityCard(me.activity, { compact: true })) : null,
 
     h('div', { class: 'up-section' },
@@ -108,7 +101,7 @@ function paint(body) {
           attrs: { role: 'radio', 'aria-checked': String(presence === key), 'data-testid': 'presence-' + key, 'data-tip': desc },
           on: { click: () => { current?.close(); if (presence !== key) setPresence(key); } }, // como o menu antigo: escolheu, fecha
         }, h('span', { class: ['presence', 'static', key === 'invisible' ? 'offline' : key] }), h('span', { text: label })))),
-      row('smile', me.customStatus ? 'Status personalizado' : 'Definir status personalizado', me.customStatus || 'Aparece no balão sobre o seu avatar', {
+      row('smile', me.customStatus ? 'Status personalizado' : 'Definir status personalizado', me.customStatus || 'Aparece ao lado do seu nome', {
         onClick: () => editCustomStatus(), testid: 'set-custom-status',
         extra: me.customStatus ? mini('Limpar status', 'clear-custom-status', async () => {
           try { const { user } = await PATCH('/api/me', { customStatus: '' }); (await import('./profile.js')).setMe(user); } catch (err) { toastError(err); }
@@ -136,12 +129,12 @@ function paint(body) {
   ].filter(Boolean));
 }
 
-/** Abre (ou fecha, se já estiver aberto) o painel, ancorado no botão do perfil. */
+/** Abre (ou fecha, se já estiver aberto) o painel, ao lado do pé da doca (avatar e controles de áudio). */
 export function openUserPanel(anchor) {
   if (current?.el.isConnected && !current.el.classList.contains('leaving')) { current.close(); return; }
   const body = h('div', { class: 'up-panel', attrs: { 'data-testid': 'user-panel', 'aria-label': 'Seu perfil' } });
   paint(body);
-  const p = popout(anchor, body, { placement: 'top', cls: 'up-pop', animateOut: true });
+  const p = popout(anchor, body, { placement: 'right', cls: 'up-pop', animateOut: true });
   const offs = [];
   const me = { close: () => { offs.forEach((f) => f()); p.close(); if (current === me) current = null; }, el: p.el };
   current = me;

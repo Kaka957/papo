@@ -46,13 +46,30 @@ function cookieHeader(value, maxAgeSec) {
   return parts.join('; ');
 }
 
-export async function createSession(res, userId) {
+/**
+ * Resumo do aparelho para a lista de sessões: só o nome do navegador (ou "App do Papo") e do sistema.
+ * O texto completo do User-Agent não é guardado (ele identifica o aparelho com detalhes desnecessários).
+ */
+export function describeClient(ua) {
+  const s = String(ua || '').slice(0, 512);
+  const platform = /iPhone/.test(s) ? 'iPhone' : /iPad/.test(s) ? 'iPad' : /Android/.test(s) ? 'Android'
+    : /Windows/.test(s) ? 'Windows' : /CrOS/.test(s) ? 'ChromeOS' : /Mac OS X|Macintosh/.test(s) ? 'macOS'
+      : /Linux/.test(s) ? 'Linux' : '';
+  const client = /Electron\//.test(s) && /papo/i.test(s) ? 'App do Papo'
+    : /Edg(A|iOS)?\//.test(s) ? 'Edge' : /OPR\/|Opera/.test(s) ? 'Opera' : /SamsungBrowser\//.test(s) ? 'Samsung Internet'
+      : /Firefox\/|FxiOS\//.test(s) ? 'Firefox' : /Chrome\/|CriOS\//.test(s) ? 'Chrome' : /Safari\//.test(s) ? 'Safari' : '';
+  return { client, platform };
+}
+
+export async function createSession(res, userId, req = null) {
   const token = randomToken(32); // 32 bytes = 256 bits
   const t = Date.now();
   const maxAge = config.sessionDays * 86400;
+  const { client, platform } = describeClient(req?.headers?.['user-agent']);
+  // public_id identifica a sessão na lista "Dispositivos e sessões"; não é o token nem deriva dele.
   await run(
-    'INSERT INTO sessions (token_hash, user_id, csrf, created_at, expires_at, last_seen) VALUES (?,?,?,?,?,?)',
-    sha256(token), userId, randomToken(32), t, t + maxAge * 1000, t,
+    'INSERT INTO sessions (token_hash, user_id, csrf, created_at, expires_at, last_seen, public_id, client, platform) VALUES (?,?,?,?,?,?,?,?,?)',
+    sha256(token), userId, randomToken(32), t, t + maxAge * 1000, t, randomToken(18), client, platform,
   );
   res.setHeader('Set-Cookie', cookieHeader(token, maxAge));
 }
@@ -66,7 +83,10 @@ export function sessionToken(req) {
   return tok && /^[A-Za-z0-9_-]{43}$/.test(tok) ? tok : null;
 }
 
-/** Retorna { session, user } ou null. Renova a sessão (validade deslizante) uma vez por dia. */
+/**
+ * Retorna { session, user } ou null. Renova a sessão (validade deslizante) uma vez por dia e anota o último uso
+ * (no máximo a cada 5 minutos) para a lista de sessões mostrar quando cada aparelho foi usado.
+ */
 export async function loadSession(req, res) {
   const tok = sessionToken(req);
   if (!tok) return null;
@@ -85,11 +105,15 @@ export async function loadSession(req, res) {
     await run('DELETE FROM sessions WHERE user_id = ?', user.id);
     return null;
   }
-  if (t - s.last_seen > 86400_000 && res) {
-    const maxAge = config.sessionDays * 86400;
+  const maxAge = config.sessionDays * 86400;
+  // Renovada pela última vez = validade menos a duração da sessão. A renovação diária não depende mais de
+  // last_seen, que agora é atualizado com mais frequência.
+  if (res && t - (s.expires_at - maxAge * 1000) > 86400_000) {
     await run('UPDATE sessions SET last_seen = ?, expires_at = ? WHERE token_hash = ?', t, t + maxAge * 1000, hash);
     res.setHeader('Set-Cookie', cookieHeader(tok, maxAge));
     s.renewed = true;
+  } else if (t - s.last_seen > 5 * 60_000) {
+    await run('UPDATE sessions SET last_seen = ? WHERE token_hash = ?', t, hash);
   }
   s.hash = hash;
   return { session: s, user };

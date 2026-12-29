@@ -1,8 +1,8 @@
 // Servidores: criar/entrar, convites, canais, categorias, membros e configurações do servidor.
 import { h, icon, iconBtn, clear, fmtStamp, fmtLongDate, initials } from './dom.js';
-import { S, P, can, PERM_LABELS, ROLE_NAMES, ROLE_RANK, nameOf, memberOf, putUser, emit, on } from './state.js';
+import { S, P, can, PERM_LABELS, ROLE_NAMES, ROLE_RANK, CHANNEL_PERM, voiceCap, nameOf, memberOf, putUser, emit, on } from './state.js';
 import { GET, POST, PATCH, PUT, DELETE, upload, fileUrl } from './api.js';
-import { modal, popout, contextMenu, toast, toastError, confirmDialog, promptDialog, avatarEl, closePopout, settingsMobile } from './ui.js';
+import { modal, popout, contextMenu, toast, toastError, confirmDialog, promptDialog, avatarEl, closePopout, settingsMobile, settingsShell } from './ui.js';
 import { go } from './nav.js';
 import { openProfileCard, openDmWith } from './profile.js';
 
@@ -171,7 +171,7 @@ export function openInvite(server) {
 // ===================================================================== menu do servidor
 export function openServerMenu(server, anchor) {
   const items = [
-    can(server.id, P.CREATE_INVITE) && ['Convidar pessoas', 'userPlus', () => openInvite(server), 'accent'],
+    can(server.id, P.CREATE_INVITE) && ['Convidar pessoas', 'userPlus', () => openInvite(server)],
     (can(server.id, P.MANAGE_SERVER) || can(server.id, P.KICK) || can(server.id, P.BAN)) && ['Configurações do servidor', 'gear', () => openServerSettings(server)],
     can(server.id, P.MANAGE_CHANNELS) && ['Criar canal', 'plusCircle', () => openCreateChannel(server, null)],
     can(server.id, P.MANAGE_CHANNELS) && ['Criar categoria', 'folder', () => openCreateCategory(server)],
@@ -185,7 +185,7 @@ export function openServerMenu(server, anchor) {
   const box = h('div', { class: 'menu server-menu', attrs: { role: 'menu' } },
     items.map((it) => (it === 'sep' ? h('div', { class: 'menu-sep' }) : h('button', {
       class: ['menu-item', it[3]], type: 'button', attrs: { role: 'menuitem' }, on: { click: () => { p.close(); it[2](); } },
-    }, h('span', { text: it[0] }), icon(it[1], 16)))));
+    }, h('span', { class: 'menu-label', text: it[0] }), icon(it[1], 16)))));
   p = popout(anchor, box, { placement: 'bottom', cls: 'menu-pop wide', offset: 4 });
 }
 
@@ -202,9 +202,226 @@ async function leaveServer(server) {
 
 // ===================================================================== canais e categorias
 function categorySelect(server, selected) {
-  return h('select', { class: 'input' },
+  return h('select', { class: 'input', attrs: { 'data-testid': 'channel-category' } },
     h('option', { value: '', text: 'Sem categoria' }),
     [...server.categories].sort((a, b) => a.position - b.position).map((c) => h('option', { value: c.id, text: c.name, selected: c.id === selected })));
+}
+
+/** Lista de opções [valor, texto]; o valor atual entra na lista se não estiver nela (nada muda sem a pessoa querer). */
+function selectInput(testid, label, options, current, fmtExtra) {
+  const opts = current != null && !options.some(([v]) => String(v) === String(current)) ? [...options, [current, fmtExtra(current)]] : options;
+  return h('select', { class: 'input', attrs: { 'data-testid': testid, 'aria-label': label } },
+    opts.map(([v, t]) => h('option', { value: String(v), text: t, selected: String(v) === String(current) })));
+}
+
+/** Linha com chave liga/desliga (mesmo visual das configurações). */
+function switchRow(label, help, checked, testid) {
+  const input = h('input', { type: 'checkbox', checked, attrs: { 'data-testid': testid, 'aria-label': label } });
+  const row = h('label', { class: 'toggle-row' },
+    h('div', { class: 'tr-text' }, h('span', { class: 'tr-label', text: label }), help ? h('span', { class: 'help', text: help }) : null),
+    h('span', { class: 'switch' }, input, h('span')));
+  return { row, input };
+}
+
+/**
+ * Configurações de chamada de um canal de voz. O limite de pessoas nunca passa do máximo técnico das chamadas
+ * (informado pelo servidor), e a qualidade de tela oferecida é a que algum plano consegue usar de verdade.
+ */
+function voiceOptions(channel = null) {
+  const cap = voiceCap();
+  const userLimit = selectInput('voice-user-limit', 'Limite de pessoas',
+    [[0, `Sem limite próprio (até ${cap})`], ...Array.from({ length: cap }, (_, i) => [i + 1, i ? `${i + 1} pessoas` : '1 pessoa'])],
+    Math.min(Number(channel?.userLimit) || 0, cap), (v) => `${v} pessoas`);
+  const kbps = (v) => `${Math.round(v / 1000)} kbps`;
+  const audioBitrate = selectInput('voice-bitrate', 'Qualidade do áudio',
+    [32000, 64000, 96000, 128000, 192000, 256000].map((v) => [v, kbps(v) + (v === 64000 ? ' (padrão)' : '')]), channel?.audioBitrate ?? 64000, kbps);
+  const audioCodec = selectInput('voice-codec', 'Codec de áudio', [['auto', 'Automático'], ['opus', 'Preferir Opus']], channel?.audioCodec || 'auto', String);
+  const noise = switchRow('Cancelamento de ruído',
+    'Desligado, ninguém neste canal usa a supressão de ruído do navegador (melhor para música e instrumentos).',
+    channel ? channel.noiseCancellation !== false && channel.noiseCancellation !== 0 : true, 'voice-noise');
+  // Os planos vão até 1080p a 60 fps e 8 Mbps (Plus); valores acima disso, se já gravados, aparecem como estão.
+  const resolution = selectInput('voice-screen-res', 'Resolução máxima da tela', [['720p', '720p (HD)'], ['1080p', '1080p (Full HD)']],
+    channel?.screenResolution || '1080p', (v) => `${v} (os planos vão até 1080p)`);
+  const fps = selectInput('voice-screen-fps', 'Quadros por segundo', [[15, '15 fps'], [30, '30 fps'], [60, '60 fps']], channel?.screenFps || 30, (v) => `${v} fps`);
+  const mbps = (v) => `${(v / 1e6).toLocaleString('pt-BR')} Mbps`;
+  const screenBitrate = selectInput('voice-screen-bitrate', 'Taxa máxima da transmissão',
+    [1_000_000, 2_500_000, 4_000_000, 6_000_000, 8_000_000].map((v) => [v, mbps(v)]), channel?.screenBitrate ?? 6_000_000,
+    (v) => `${mbps(v)} (os planos vão até 8 Mbps)`);
+  const maxStreams = Math.min(10, cap);
+  const screenUserLimit = selectInput('voice-screen-limit', 'Transmissões ao mesmo tempo',
+    Array.from({ length: maxStreams }, (_, i) => [i + 1, i ? `${i + 1} transmissões` : '1 transmissão']),
+    Math.min(Number(channel?.screenUserLimit) || 2, maxStreams), String);
+  const element = h('div', { class: 'channel-voice-opts', attrs: { 'data-testid': 'voice-options' } },
+    h('h4', { class: 'modal-section', text: 'Chamada' }),
+    field('Limite de pessoas', userLimit, `As chamadas do Papo ligam as pessoas diretamente umas às outras, por isso aceitam no máximo ${cap} participantes — inclusive para quem pode entrar com o canal cheio.`),
+    h('div', { class: 'field-pair' }, field('Qualidade do áudio', audioBitrate), field('Codec de áudio', audioCodec)),
+    noise.row,
+    h('h4', { class: 'modal-section', text: 'Compartilhamento de tela' }),
+    h('div', { class: 'field-pair' }, field('Resolução máxima', resolution), field('Quadros por segundo', fps)),
+    h('div', { class: 'field-pair' }, field('Taxa máxima', screenBitrate), field('Transmissões ao mesmo tempo', screenUserLimit)),
+    h('p', { class: 'help', text: 'A transmissão também respeita o plano de quem compartilha: Grátis até 720p a 30 fps; Papo Plus até 1080p a 60 fps.' }));
+  return {
+    element,
+    value: () => ({
+      userLimit: Number(userLimit.value), audioBitrate: Number(audioBitrate.value), audioCodec: audioCodec.value,
+      noiseCancellation: noise.input.checked, screenResolution: resolution.value, screenFps: Number(fps.value),
+      screenBitrate: Number(screenBitrate.value), screenUserLimit: Number(screenUserLimit.value),
+    }),
+  };
+}
+
+// Permissões de canal mostradas no editor: [bit, rótulo, explicação, tipos de canal em que valem].
+const CHANNEL_PERM_ROWS = () => [
+  [CHANNEL_PERM.VIEW_CHANNEL, 'Ver o canal', 'Sem ela o canal some da lista e nada dele chega à pessoa (mensagens, avisos, busca, chamada).', ['text', 'voice']],
+  [CHANNEL_PERM.SEND_MESSAGES, 'Enviar mensagens', '', ['text']],
+  [CHANNEL_PERM.CONNECT, 'Entrar na chamada', '', ['voice']],
+  [CHANNEL_PERM.SPEAK, 'Falar', 'Sem ela a pessoa entra na chamada com o microfone desligado.', ['voice']],
+  [CHANNEL_PERM.VIDEO, 'Ligar a câmera', '', ['voice']],
+  [CHANNEL_PERM.STREAM, 'Compartilhar a tela', '', ['voice']],
+  [CHANNEL_PERM.BYPASS_USER_LIMIT, 'Entrar com o canal cheio', `Passa do limite de pessoas do canal, nunca do máximo de ${voiceCap()} por chamada.`, ['voice']],
+  [CHANNEL_PERM.MANAGE_CHANNEL, 'Gerenciar este canal', 'Editar nome, configurações e permissões deste canal, ou excluí-lo.', ['text', 'voice']],
+];
+const ROLE_TARGETS = [['member', 'Membros'], ['mod', 'Moderadores']];
+
+/** Membros do servidor (da memória ou do servidor), para escolher pessoas no editor de permissões. */
+async function serverMembers(server) {
+  const known = S.members.get(server.id);
+  if (known) return [...known.values()];
+  const { members } = await GET(`/api/servers/${server.id}/members`);
+  for (const m of members) putUser(m.user);
+  return members;
+}
+
+/**
+ * Editor das regras de permissão de um canal: para Membros, Moderadores e pessoas escolhidas, cada permissão
+ * fica em Negar, Herdar ou Permitir. "Canal privado" é o atalho para negar "Ver o canal" aos dois cargos.
+ * value() devolve a lista no formato da API: [{ targetType, targetId, allow, deny }].
+ */
+function overwriteEditor(server, overwrites = [], { type: initialType = 'text' } = {}) {
+  let type = initialType;
+  const rules = new Map(); // "role:member" | "user:12" -> { targetType, targetId, allow, deny }
+  const keyOf = (t, id) => `${t}:${id}`;
+  for (const [id] of ROLE_TARGETS) rules.set(keyOf('role', id), { targetType: 'role', targetId: id, allow: 0, deny: 0 });
+  for (const o of overwrites) rules.set(keyOf(o.targetType, o.targetId), { targetType: o.targetType, targetId: String(o.targetId), allow: o.allow | 0, deny: o.deny | 0 });
+  let selected = keyOf('role', 'member');
+  let members = null; // carregados em segundo plano
+  const meIsOwner = server.myRole === 'owner' || server.ownerId === S.me.id;
+
+  const targetName = (r) => {
+    if (r.targetType === 'role') return ROLE_TARGETS.find(([id]) => id === r.targetId)?.[1] || r.targetId;
+    const uid = Number(r.targetId);
+    if (members && !members.some((m) => m.userId === uid)) return `${S.users.get(uid)?.displayName || 'Pessoa'} (saiu do servidor)`;
+    return nameOf(uid, server.id);
+  };
+  const isGone = (r) => r.targetType === 'user' && !!members && !members.some((m) => m.userId === Number(r.targetId));
+  const privateNow = () => ROLE_TARGETS.every(([id]) => rules.get(keyOf('role', id)).deny & CHANNEL_PERM.VIEW_CHANNEL);
+
+  const priv = switchRow('Canal privado',
+    'Só o dono do servidor e as pessoas liberadas abaixo veem o canal. Ninguém mais recebe as mensagens, os avisos, a busca ou a chamada dele.',
+    privateNow(), 'channel-private');
+  priv.input.addEventListener('change', () => {
+    for (const [id] of ROLE_TARGETS) {
+      const r = rules.get(keyOf('role', id));
+      if (priv.input.checked) { r.deny |= CHANNEL_PERM.VIEW_CHANNEL; r.allow &= ~CHANNEL_PERM.VIEW_CHANNEL; } else r.deny &= ~CHANNEL_PERM.VIEW_CHANNEL;
+    }
+    // Quem não é o dono e torna o canal privado continua com acesso (senão ele mesmo deixaria de ver o canal).
+    if (priv.input.checked && !meIsOwner) {
+      const k = keyOf('user', S.me.id);
+      const r = rules.get(k) || { targetType: 'user', targetId: String(S.me.id), allow: 0, deny: 0 };
+      r.allow |= CHANNEL_PERM.VIEW_CHANNEL; r.deny &= ~CHANNEL_PERM.VIEW_CHANNEL;
+      rules.set(k, r);
+    }
+    paint();
+  });
+
+  const targets = h('div', { class: 'ow-targets', attrs: { role: 'tablist', 'aria-label': 'Para quem vale a regra' } });
+  const addUser = h('select', { class: 'input ow-add', attrs: { 'data-testid': 'ow-add-user', 'aria-label': 'Adicionar uma pessoa às regras' } });
+  addUser.addEventListener('change', () => {
+    const uid = addUser.value;
+    if (!uid) return;
+    const k = keyOf('user', uid);
+    if (!rules.has(k)) rules.set(k, { targetType: 'user', targetId: uid, allow: 0, deny: 0 });
+    selected = k;
+    paint();
+  });
+  const grid = h('div', { class: 'ow-grid', attrs: { role: 'tabpanel' } });
+  const legend = h('p', { class: 'help ow-legend' });
+
+  function paintTargets() {
+    clear(targets);
+    for (const [k, r] of rules) {
+      const sel = k === selected;
+      targets.append(h('span', { class: ['ow-target', sel && 'active', isGone(r) && 'gone'] },
+        h('button', {
+          type: 'button', class: 'ow-target-btn', text: targetName(r),
+          attrs: { role: 'tab', 'aria-selected': String(sel), 'data-testid': `ow-target-${r.targetType}-${r.targetId}` },
+          on: { click: () => { selected = k; paint(); } },
+        }),
+        r.targetType === 'user' ? h('button', {
+          type: 'button', class: 'ow-target-x', attrs: { 'aria-label': `Remover as regras de ${targetName(r)}`, 'data-testid': `ow-remove-${r.targetId}` },
+          on: { click: () => { rules.delete(k); if (selected === k) selected = keyOf('role', 'member'); paint(); } },
+        }, icon('x', 12)) : null));
+    }
+    clear(addUser);
+    addUser.append(h('option', { value: '', text: members ? '+ Regra para uma pessoa…' : 'Carregando pessoas…' }));
+    for (const m of (members || []).filter((x) => x.role !== 'owner' && !rules.has(keyOf('user', x.userId)))
+      .sort((a, b) => nameOf(a.userId, server.id).localeCompare(nameOf(b.userId, server.id), 'pt-BR'))) {
+      addUser.append(h('option', { value: String(m.userId), text: `${nameOf(m.userId, server.id)} (@${m.user?.username || m.userId})` }));
+    }
+    addUser.disabled = !members;
+  }
+
+  function paintGrid() {
+    clear(grid);
+    const r = rules.get(selected);
+    if (!r) return;
+    const gone = isGone(r);
+    for (const [bit, label, help, types] of CHANNEL_PERM_ROWS()) {
+      if (!types.includes(type)) continue;
+      const state = r.allow & bit ? 'allow' : r.deny & bit ? 'deny' : 'inherit';
+      const choice = (st, text, ic, tip) => h('button', {
+        type: 'button', class: ['ow-choice', st, state === st && 'on'],
+        disabled: gone && st === 'allow', // quem saiu do servidor só pode continuar bloqueado
+        attrs: { 'aria-pressed': String(state === st), 'aria-label': `${tip}: ${label} para ${targetName(r)}`, 'data-tip': tip, 'data-testid': `ow-${bit}-${st}` },
+        on: {
+          click: () => {
+            r.allow &= ~bit; r.deny &= ~bit;
+            if (st === 'allow') r.allow |= bit;
+            if (st === 'deny') r.deny |= bit;
+            paint();
+          },
+        },
+      }, ic ? icon(ic, 14) : h('span', { text }));
+      grid.append(h('div', { class: 'ow-row', dataset: { bit } },
+        h('div', { class: 'ow-text' }, h('span', { class: 'ow-label', text: label }), help ? h('span', { class: 'help', text: help }) : null),
+        h('div', { class: 'ow-tri', attrs: { role: 'group', 'aria-label': `${label} para ${targetName(r)}` } },
+          choice('deny', '', 'x', 'Negar'), choice('inherit', '/', null, 'Herdar'), choice('allow', '', 'check', 'Permitir'))));
+    }
+    legend.textContent = r.targetType === 'role'
+      ? `Herdar = padrão do cargo: Membros e Moderadores podem tudo neste canal, menos gerenciá-lo${type === 'voice' ? ' e entrar com ele cheio' : ''}. O dono do servidor sempre pode tudo.`
+      : 'Herdar = segue a regra do cargo desta pessoa. A regra da pessoa vale mais que a do cargo.';
+  }
+
+  function paint() {
+    priv.input.checked = privateNow();
+    paintTargets();
+    paintGrid();
+  }
+
+  serverMembers(server).then((list) => { members = list; paint(); }).catch(() => { members = []; paint(); });
+  paint();
+  const element = h('div', { class: 'ow-editor', attrs: { 'data-testid': 'overwrite-editor' } },
+    h('h4', { class: 'modal-section', text: 'Permissões do canal' }), priv.row, targets, addUser, grid, legend);
+  return {
+    element,
+    setType(t) { type = t; paint(); },
+    value() {
+      const mask = CHANNEL_PERM_ROWS().filter(([, , , types]) => types.includes(type)).reduce((a, [bit]) => a | bit, 0);
+      return [...rules.values()]
+        .map((r) => ({ targetType: r.targetType, targetId: String(r.targetId), allow: r.allow & mask, deny: r.deny & mask }))
+        .filter((r) => r.allow || r.deny);
+    },
+  };
 }
 
 export function openCreateChannel(server, categoryId) {
@@ -212,26 +429,28 @@ export function openCreateChannel(server, categoryId) {
   const name = h('input', { class: 'input', placeholder: 'novo-canal', maxLength: 100, attrs: { 'data-testid': 'channel-name' } });
   const cat = categorySelect(server, categoryId);
   const voice = voiceOptions();
-  const overwrites = overwriteEditor(server);
-  const voiceWrap = h('div', { class: 'col gap' }, voice.element);
+  const overwrites = overwriteEditor(server, [], { type });
+  const voiceWrap = h('div', {}, voice.element);
   voiceWrap.hidden = true;
   const radio = (val, label, desc, ic) => {
-    const r = h('input', { type: 'radio', name: 'chtype', value: val, checked: val === type });
+    const r = h('input', { type: 'radio', name: 'chtype', value: val, checked: val === type, attrs: { 'data-testid': `channel-type-${val}` } });
     r.addEventListener('change', () => {
       type = val; name.placeholder = val === 'text' ? 'novo-canal' : 'Novo canal de voz';
       voiceWrap.hidden = type !== 'voice';
+      overwrites.setType(type);
     });
     return h('label', { class: 'radio-card' }, r, icon(ic, 22), h('div', {}, h('strong', { text: label }), h('span', { class: 'muted small', text: desc })));
   };
   modal({
     title: 'Criar canal',
+    cls: 'channel-modal',
     body: [
       h('span', { class: 'label', text: 'Tipo de canal' }),
       radio('text', 'Canal de texto', 'Mensagens, imagens, emojis, opiniões e piadas', 'hash'),
       radio('voice', 'Canal de voz', 'Conversem com voz, vídeo e compartilhamento de tela', 'speaker'),
       field('Nome do canal', name), field('Categoria', cat),
       voiceWrap,
-      h('h4', { text: 'Permissões do canal' }), overwrites.element,
+      overwrites.element,
     ],
     actions: [{ label: 'Cancelar', kind: 'link' }, { label: 'Criar canal', kind: 'primary', submit: true, onClick: async () => {
       const config = type === 'voice' ? voice.value() : {};
@@ -245,19 +464,20 @@ export function openCreateChannel(server, categoryId) {
 }
 
 export function openEditChannel(server, channel) {
-  const name = h('input', { class: 'input', value: channel.name, maxLength: 100 });
-  const topic = h('textarea', { class: 'input', value: channel.topic || '', maxLength: 1024, rows: 3, placeholder: 'Conte para todo mundo do que se trata este canal.' });
+  const name = h('input', { class: 'input', value: channel.name, maxLength: 100, attrs: { 'data-testid': 'channel-name' } });
+  const topic = h('textarea', { class: 'input', value: channel.topic || '', maxLength: 1024, rows: 3, placeholder: 'Conte para todo mundo do que se trata este canal.', attrs: { 'data-testid': 'channel-topic' } });
   const cat = categorySelect(server, channel.categoryId);
-  const voice = voiceOptions(channel);
-  const overwrites = overwriteEditor(server, channel.permissionOverwrites || []);
+  const voice = channel.type === 'voice' ? voiceOptions(channel) : null;
+  const overwrites = overwriteEditor(server, channel.permissionOverwrites || [], { type: channel.type });
   modal({
     title: channel.type === 'text' ? `Editar #${channel.name}` : `Editar ${channel.name}`,
+    cls: 'channel-modal',
     body: [
       field('Nome do canal', name),
       channel.type === 'text' ? field('Tópico do canal', topic) : null,
       field('Categoria', cat),
-      channel.type === 'voice' ? voice.element : null,
-      h('h4', { text: 'Permissões do canal' }), overwrites.element,
+      voice ? voice.element : null,
+      overwrites.element,
     ],
     actions: [
       { label: 'Excluir canal', kind: 'danger-outline', onClick: async () => {
@@ -268,10 +488,11 @@ export function openEditChannel(server, channel) {
       { label: 'Cancelar', kind: 'link' },
       { label: 'Salvar', kind: 'primary', submit: true, onClick: async () => {
         await PATCH(`/api/channels/${channel.id}`, {
-          name: name.value, topic: topic.value, categoryId: cat.value ? Number(cat.value) : null,
-          ...(channel.type === 'voice' ? voice.value() : {}),
+          name: name.value, ...(channel.type === 'text' ? { topic: topic.value } : {}), categoryId: cat.value ? Number(cat.value) : null,
+          ...(voice ? voice.value() : {}),
           permissionOverwrites: overwrites.value(),
         });
+        toast('Canal salvo.', 'success');
       } },
     ],
   });
@@ -378,10 +599,7 @@ export function banMember(server, userId) {
 export function openServerSettings(server) {
   const nav = h('nav', { class: 'settings-nav' });
   const content = h('div', { class: 'settings-content' });
-  const overlay = h('div', { class: 'settings-overlay', attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Configurações do servidor' } },
-    h('div', { class: 'settings-side' }, nav),
-    h('div', { class: 'settings-main' }, content,
-      h('div', { class: 'settings-close' }, iconBtn('x', 'Fechar', () => close(), { size: 22, cls: 'round' }), h('span', { text: 'ESC' }))));
+  const { overlay, setSection } = settingsShell({ label: 'Configurações do servidor', title: 'Configurações do servidor', nav, content, onClose: () => close() });
   const isOwner = server.myRole === 'owner';
   const tabs = [
     ['h', server.name],
@@ -390,6 +608,8 @@ export function openServerSettings(server) {
     (can(server.id, P.KICK) || can(server.id, P.BAN) || isOwner) && ['membros', 'Membros', renderMembersTab],
     can(server.id, P.MANAGE_SERVER) && ['convites', 'Convites', renderInvites],
     can(server.id, P.BAN) && ['bans', 'Banimentos', renderBans],
+    // Mesma regra do servidor (audit.js): o dono e quem gerencia o servidor, expulsa ou bane.
+    (isOwner || can(server.id, P.MANAGE_SERVER) || can(server.id, P.KICK) || can(server.id, P.BAN)) && ['atividades', 'Registro de atividades', renderAudit],
     isOwner && ['h', 'Zona de perigo'],
     isOwner && ['transferir', 'Transferir propriedade', renderTransfer],
     isOwner && ['excluir', 'Excluir servidor', renderDelete],
@@ -398,6 +618,7 @@ export function openServerSettings(server) {
   const show = (key) => {
     current = key;
     for (const b of nav.querySelectorAll('.settings-tab')) b.classList.toggle('active', b.dataset.tab === key);
+    setSection(tabs.find((t) => t[0] === key)?.[1]);
     clear(content);
     const live = S.servers.get(server.id) || server;
     tabs.find((t) => t[0] === key)?.[2](content, live, close);
@@ -483,7 +704,7 @@ async function renderMembersTab(root, server) {
       list.append(h('div', { class: 'member-admin' },
         avatarEl(u, 36),
         h('div', { class: 'grow' }, h('strong', { text: m.nickname || u.displayName }), h('div', { class: 'muted small', text: '@' + u.username + ' · entrou em ' + fmtLongDate(m.joinedAt) })),
-        h('span', { class: ['role-pill', m.role] }, h('i'), ROLE_NAMES[m.role]),
+        h('span', { class: ['role-pill', 'role-' + m.role] }, h('i'), ROLE_NAMES[m.role]),
         items.length ? iconBtn('more', 'Ações', (e) => { const r = e.currentTarget.getBoundingClientRect(); contextMenu(r.left - 160, r.bottom, items); }) : null));
     }
   };
@@ -527,6 +748,90 @@ async function renderBans(root, server) {
         } } })));
     }
   } catch (e) { toastError(e); }
+}
+
+// ===================================================================== registro de atividades (Etapa 9)
+// Quem fez o quê no servidor. O servidor decide o que cada pessoa vê (entradas de canais que ela não vê não chegam);
+// aqui só se escreve a frase. Nunca há conteúdo de mensagem nem código de convite (o servidor não guarda).
+const AUDIT_FILTERS = [['', 'Tudo'], ['membros', 'Membros'], ['canais', 'Canais'], ['mensagens', 'Mensagens'], ['convites', 'Convites'], ['servidor', 'Servidor e cargos']];
+const AUDIT_TEXT = {
+  'member-kick': ['expulsou', 'userMinus'], 'member-ban': ['baniu', 'shield'], 'member-unban': ['retirou o banimento de', 'shield'],
+  'member-role': ['mudou o cargo de', 'users'], 'owner-transfer': ['transferiu a propriedade do servidor para', 'crown'],
+  'channel-create': ['criou o canal', 'hash'], 'channel-update': ['editou o canal', 'hash'], 'channel-delete': ['apagou o canal', 'hash'],
+  'category-create': ['criou a categoria', 'folder'], 'category-update': ['renomeou a categoria', 'folder'], 'category-delete': ['apagou a categoria', 'folder'],
+  'message-delete': ['apagou uma mensagem de', 'trash'], 'message-pin': ['fixou uma mensagem de', 'pin'], 'message-unpin': ['desafixou uma mensagem de', 'pin'],
+  'papo-message-delete': ['removeu uma mensagem denunciada de', 'flag'],
+  'invite-create': ['criou um convite', 'userPlus'], 'invite-delete': ['apagou um convite', 'userPlus'],
+  'server-update': ['alterou o servidor', 'gear'], 'roles-update': ['alterou as permissões dos cargos', 'lock'],
+};
+
+function renderAudit(root, server) {
+  const state = { type: '', offset: 0, entries: [], hasMore: false, seq: 0 };
+  const box = h('div', { class: 'ra-list', attrs: { 'aria-live': 'polite', 'data-testid': 'audit-list' } });
+  const more = h('button', { class: 'btn secondary small hidden', type: 'button', text: 'Carregar mais', on: { click: () => load(true) } });
+  const filters = h('div', { class: 'ra-filters', attrs: { role: 'group', 'aria-label': 'Filtrar o registro' } },
+    AUDIT_FILTERS.map(([id, label]) => h('button', {
+      class: 'ra-filter', type: 'button', text: label, dataset: { f: id }, attrs: { 'aria-pressed': String(id === state.type), 'data-testid': 'audit-filter-' + (id || 'tudo') },
+      on: { click: (e) => {
+        state.type = id;
+        for (const b of filters.children) b.setAttribute('aria-pressed', String(b.dataset.f === id));
+        e.currentTarget.focus();
+        load();
+      } },
+    })));
+  root.append(h('section', { class: 'settings-section' },
+    h('h2', { text: 'Registro de atividades' }),
+    h('p', { class: 'muted', text: 'Quem fez o quê no servidor nos últimos 6 meses: expulsões, banimentos, cargos, permissões, canais, convites e mensagens apagadas ou fixadas por moderadores. O conteúdo das mensagens não é guardado, e ninguém altera ou apaga este registro.' }),
+    filters, box, more));
+
+  const chanName = (id) => {
+    const c = id ? (S.servers.get(server.id) || server).channels?.find((x) => x.id === id) : null;
+    return c ? (c.type === 'voice' ? `${c.name} (voz)` : '#' + c.name) : null;
+  };
+  const entryEl = (e) => {
+    const [verb, ic] = AUDIT_TEXT[e.action] || [e.action, 'file'];
+    const where = e.action.startsWith('message-') || e.action === 'papo-message-delete' ? chanName(e.channelId) : null;
+    const detail = e.action === 'member-role' && e.detail ? 'para ' + e.detail : e.detail;
+    return h('li', { class: ['ra-item', e.action === 'papo-message-delete' && 'papo'], attrs: { 'data-testid': 'audit-' + e.action } },
+      h('span', { class: 'ra-icon', attrs: { 'aria-hidden': 'true' } }, icon(ic, 16)),
+      h('div', { class: 'ra-text' },
+        h('p', {}, h('strong', { text: e.actor.label }), ` ${verb}`, e.target ? h('strong', { text: ' ' + e.target.label }) : null, where ? ` em ${where}` : null),
+        detail ? h('p', { class: 'muted small ra-detail', text: detail }) : null),
+      h('time', { class: 'muted small ra-when', attrs: { datetime: new Date(e.createdAt).toISOString() }, text: fmtStamp(e.createdAt) }));
+  };
+
+  async function load(append = false) {
+    const seq = ++state.seq;
+    if (!append) {
+      state.offset = 0;
+      state.entries = [];
+      clear(box).append(h('div', { class: 'ra-skel', attrs: { 'aria-busy': 'true' } }, [0, 1, 2].map(() => h('span', { class: 'skeleton sk-row-line' }))));
+      more.classList.add('hidden');
+    }
+    more.disabled = true;
+    try {
+      const r = await GET(`/api/servers/${server.id}/audit?offset=${state.offset}${state.type ? '&type=' + state.type : ''}`);
+      if (seq !== state.seq || !box.isConnected) return;
+      state.entries.push(...r.entries);
+      state.offset += r.entries.length;
+      state.hasMore = r.hasMore;
+      clear(box);
+      if (!state.entries.length) {
+        box.append(h('div', { class: 'ra-empty', attrs: { 'data-testid': 'audit-empty' } }, icon('file', 24),
+          h('strong', { text: state.type ? 'Nada deste tipo nos últimos 6 meses.' : 'Nenhuma atividade registrada ainda.' }),
+          h('span', { class: 'muted small', text: 'As ações de moderação e de configuração aparecem aqui quando acontecem.' })));
+      } else box.append(h('ol', { class: 'ra-entries' }, state.entries.map(entryEl)));
+      more.classList.toggle('hidden', !state.hasMore);
+    } catch (e) {
+      if (seq !== state.seq || !box.isConnected) return;
+      if (append) { toastError(e); return; }
+      clear(box).append(h('div', { class: 'ra-empty', attrs: { role: 'alert' } }, h('strong', { text: 'Não foi possível carregar o registro.' }), h('span', { class: 'muted small', text: e.message }),
+        h('button', { class: 'btn secondary small', type: 'button', text: 'Tentar de novo', on: { click: () => load() } })));
+    } finally {
+      more.disabled = false;
+    }
+  }
+  load();
 }
 
 async function renderTransfer(root, server) {

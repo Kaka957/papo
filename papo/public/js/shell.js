@@ -32,6 +32,23 @@ export function closeDrawers() {
   if (had) emit('layout');
 }
 
+// Teclado virtual: no Chrome do Android o meta viewport (interactive-widget=resizes-content) já encolhe a página e o
+// campo de mensagem sobe junto. Onde isso não existe (Safari do iPhone), o teclado cobre a página: enquanto ele está
+// aberto, a altura visível (visualViewport) vira a altura do app, e o campo continua à vista.
+const vv = window.visualViewport;
+if (vv) {
+  const root = document.documentElement;
+  const syncViewport = () => {
+    const kb = Math.abs(vv.scale - 1) < 0.01 && innerHeight - vv.height > 120;
+    if (kb) root.style.setProperty('--app-h', Math.round(vv.height) + 'px');
+    else root.style.removeProperty('--app-h');
+    root.classList.toggle('kb-open', kb);
+    if (kb && scrollY) scrollTo(0, 0); // o Safari rola a página para mostrar o campo; com a altura certa não precisa
+  };
+  vv.addEventListener('resize', syncViewport);
+  syncViewport();
+}
+
 /** Liga os gestos e as camadas escuras. `R` = referências da estrutura (layout.js). */
 export function initShell(R, { onCloseSide }) {
   R.mainScrim.addEventListener('click', closeNav);
@@ -129,7 +146,8 @@ function setupLongPress() {
   // O "clique" (e o mousedown de compatibilidade) que vem ao soltar o dedo depois do toque longo não deve
   // acionar o item embaixo nem fechar o menu que acabou de abrir.
   const swallow = (e) => {
-    if (Date.now() >= swallowClickUntil || e.target.closest('.popout')) return;
+    // (na folha do celular também: ela sobe por baixo do dedo e o soltar não pode escolher um item sem querer)
+    if (Date.now() >= swallowClickUntil || (e.target.closest('.popout') && !e.target.closest('.popout.sheet'))) return;
     e.preventDefault();
     e.stopImmediatePropagation();
     if (e.type === 'click') swallowClickUntil = 0;

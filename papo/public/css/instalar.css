@@ -1,0 +1,105 @@
+/* Página /instalar (central de instalação do app: Android, iPhone e computador). Só tokens do aplicativo (tokens.css),
+   tema escuro padrão, como as páginas legais. Larguras testadas: 360 a 1920. */
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; min-height: 100vh; min-height: 100dvh;
+  background:
+    radial-gradient(900px 520px at 10% -12%, var(--brand-glow-1), transparent 62%),
+    radial-gradient(760px 520px at 100% 0%, var(--brand-glow-2), transparent 60%),
+    var(--bg-0);
+  color: var(--text); font: var(--fw-regular) var(--fs-md)/var(--lh-text) var(--font);
+  -webkit-font-smoothing: antialiased;
+  /* iPhone deitado: as laterais também têm área segura (entalhe), porque a página usa viewport-fit=cover */
+  padding: var(--safe-top) env(safe-area-inset-right, 0px) var(--safe-bottom) env(safe-area-inset-left, 0px);
+}
+a { color: var(--link); text-underline-offset: 2px; }
+:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: var(--focus-offset); border-radius: var(--radius-xs); }
+::selection { background: var(--selection-bg); color: var(--selection-fg); }
+[hidden] { display: none !important; }
+.muted { color: var(--muted); }
+.small { font-size: var(--fs-sm); }
+
+.top { max-width: 880px; margin: 0 auto; padding: var(--space-4) var(--space-5); display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.brand { display: inline-flex; align-items: center; gap: var(--space-2-5); color: var(--text-strong); font-weight: var(--fw-heavy); font-size: var(--fs-xl); letter-spacing: var(--ls-snug); text-decoration: none; }
+.top-link { color: var(--text-strong); font-weight: var(--fw-semibold); text-decoration: none; padding: var(--space-2) var(--space-3); border-radius: var(--radius); }
+.top-link:hover { background: var(--hover); }
+
+main { max-width: 880px; margin: 0 auto; padding: var(--space-4) var(--space-5) var(--space-12); }
+.intro { display: flex; align-items: center; gap: var(--space-5); margin: var(--space-4) 0 var(--space-6); }
+.app-icon { flex: none; width: 76px; height: 76px; border-radius: 22%; box-shadow: var(--shadow-2); }
+h1 { margin: 0 0 var(--space-1-5); font: var(--type-display); letter-spacing: var(--ls-tight); color: var(--text-strong); }
+.lead { margin: 0; color: var(--text); max-width: 60ch; }
+
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1-5); min-height: var(--control-h-lg); padding: 0 var(--space-5);
+  border: 0; border-radius: var(--radius); font: var(--type-button); text-decoration: none; cursor: pointer; white-space: nowrap;
+  background: var(--btn-bg, transparent); color: var(--btn-fg, inherit); transition: background-color var(--t-fast) var(--ease);
+}
+.btn:hover { background: var(--btn-bg-hover, var(--btn-bg)); }
+.btn.primary { --btn-bg: var(--accent); --btn-fg: var(--on-accent); --btn-bg-hover: var(--accent-hover); box-shadow: var(--btn-sheen); }
+.btn.secondary { --btn-bg: var(--bg-4); --btn-fg: var(--text-strong); --btn-bg-hover: var(--bg-5); }
+.btn[aria-busy="true"] { opacity: var(--disabled-opacity); cursor: progress; }
+
+.detected { background: var(--surface-sheen), var(--bg-elev); border: var(--border-w) solid var(--line); border-radius: var(--radius-lg); padding: var(--space-4) var(--space-5); margin: 0 0 var(--space-5); box-shadow: var(--shadow-1); }
+.detected p { margin: 0; color: var(--text-strong); }
+.detected-actions:not(:empty) { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-3); }
+.detected.ok { border-color: color-mix(in srgb, var(--success) 45%, transparent); }
+
+.seg { display: flex; gap: var(--space-1); padding: var(--space-1); background: var(--bg-sunken); border-radius: var(--radius-lg); margin: 0 0 var(--space-4); }
+.seg button { flex: 1; min-height: var(--control-h); border: 0; border-radius: var(--radius); background: transparent; color: var(--muted); font: var(--type-button); cursor: pointer; padding: 0 var(--space-2); }
+.seg button:hover { color: var(--text-strong); background: var(--hover); }
+.seg button[aria-pressed="true"] { background: var(--bg-4); color: var(--text-strong); box-shadow: var(--shadow-1); }
+
+.panel { background: var(--surface-sheen), var(--bg-2); border: var(--border-w) solid var(--line); border-radius: var(--radius-xl); padding: var(--space-6); margin: 0 0 var(--space-4); }
+.js .panel:not(.on) { display: none; }
+.panel-head { display: flex; gap: var(--space-4); align-items: flex-start; margin-bottom: var(--space-4); }
+.panel-head p { margin: var(--space-1) 0 0; }
+h2 { margin: 0; font: var(--type-title); letter-spacing: var(--ls-snug); color: var(--text-strong); }
+h3 { margin: 0 0 var(--space-2); font: var(--type-subheading); color: var(--text-strong); }
+.ico { flex: none; width: 44px; height: 44px; border-radius: var(--radius-lg); display: grid; place-items: center; background: var(--accent-soft-2); color: var(--accent-text); }
+.ico svg, .glyph svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.glyph { display: inline-grid; place-items: center; width: 26px; height: 26px; vertical-align: -7px; margin: 0 2px; border-radius: var(--radius-sm); background: var(--bg-4); color: var(--accent-text); }
+.glyph svg { width: 18px; height: 18px; }
+.glyph circle { fill: currentColor; stroke: none; }
+
+.install-box { background: var(--accent-soft); border: var(--border-w) solid var(--accent-soft-3); border-radius: var(--radius-lg); padding: var(--space-4); margin: 0 0 var(--space-5); }
+.install-box p { margin: var(--space-2) 0 0; }
+.steps-title { margin-top: var(--space-2); }
+.steps { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-3); }
+.steps li { display: flex; gap: var(--space-3); align-items: flex-start; }
+.steps .n { flex: none; width: 28px; height: 28px; border-radius: var(--radius-full); display: grid; place-items: center; background: var(--accent); color: var(--on-accent); font-weight: var(--fw-bold); font-size: var(--fs-sm); margin-top: -1px; }
+.steps strong { color: var(--text-strong); }
+.note { margin: var(--space-5) 0 0; padding-top: var(--space-4); border-top: var(--border-w) solid var(--line); color: var(--muted); font-size: var(--fs-sm); }
+
+.warn { background: var(--warning-soft); border: var(--border-w) solid color-mix(in srgb, var(--warning) 50%, transparent); border-radius: var(--radius-lg); padding: var(--space-4); margin: 0 0 var(--space-5); }
+.warn p { margin: 0 0 var(--space-3); }
+.warn p:last-child { margin: var(--space-3) 0 0; }
+.warn strong { color: var(--warning-text); }
+.copy-row { display: flex; gap: var(--space-2); }
+.copy-row input { flex: 1; min-width: 0; min-height: var(--control-h-lg); padding: 0 var(--space-3); border-radius: var(--radius); border: var(--border-w) solid var(--control-border); background: var(--field-bg); color: var(--text-strong); font: inherit; font-size: var(--fs-sm); }
+
+.opts { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-4); }
+.opt { background: var(--bg-3); border-radius: var(--radius-lg); padding: var(--space-5); display: flex; flex-direction: column; align-items: flex-start; }
+.opt p { margin: 0 0 var(--space-3); }
+.opt .muted.small { margin: var(--space-2) 0 0; }
+.opt .install-box { width: 100%; margin: 0 0 var(--space-2); padding: var(--space-3); }
+
+.foot-links { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2) var(--space-3); margin: var(--space-8) 0 0; color: var(--faint); font-size: var(--fs-sm); }
+
+@media (max-width: 720px) {
+  .opts { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .top, main { padding-left: var(--space-4); padding-right: var(--space-4); }
+  .intro { gap: var(--space-4); margin-top: var(--space-2); align-items: flex-start; }
+  .app-icon { width: 60px; height: 60px; }
+  h1 { font-size: var(--fs-2xl); }
+  .panel { padding: var(--space-5) var(--space-4); }
+  .panel-head { gap: var(--space-3); }
+  .ico { width: 40px; height: 40px; }
+  .seg button { font-size: var(--fs-sm); }
+  .copy-row { flex-direction: column; }
+  .install-box .btn, .opt .btn { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

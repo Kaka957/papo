@@ -4,7 +4,7 @@ import { fail } from './http.js';
 import { isOnline } from './realtime.js';
 import { currentActivity } from './activity.js';
 import { readSettings } from './settings.js';
-import { isAdmin, isOwner, plusStatus } from './plus.js';
+import { isAdmin, isOwner, isModerator, plusStatus } from './plus.js';
 import { visibleFrame } from './frames.js';
 
 // ------------------------------------------------------------ Permissões
@@ -97,8 +97,55 @@ export async function serverMemberIds(serverId) {
 export async function dmMemberIds(channelId) {
   return (await all('SELECT user_id FROM dm_members WHERE channel_id = ?', channelId)).map((r) => r.user_id);
 }
+
+/**
+ * Membros do servidor cujas permissões EFETIVAS no canal (cargo + sobrescritas do canal; o dono tem todas)
+ * incluem todos os bits pedidos. Calculado no servidor a cada chamada: muda na hora quando as permissões mudam.
+ */
+export async function channelMemberIdsWith(channel, bits) {
+  if (channel.type === 'dm') return dmMemberIds(channel.id);
+  const perms = await channelMemberPerms(channel);
+  return [...perms].filter(([, p]) => (p & bits) === bits).map(([uid]) => uid);
+}
+
+/** Permissões efetivas de cada membro do servidor num canal: Map(userId -> bits). */
+export async function channelMemberPerms(channel) {
+  if (channel.type === 'dm') return new Map((await dmMemberIds(channel.id)).map((id) => [id, DM_CHANNEL_PERMS]));
+  const members = await all('SELECT user_id, role FROM members WHERE server_id = ?', channel.server_id);
+  const rows = await all(
+    'SELECT target_type, target_id, allow_bits, deny_bits FROM channel_permission_overwrites WHERE channel_id = ?',
+    channel.id,
+  );
+  return new Map(members.map((m) => [m.user_id, channelPermsFromRows(rows, m, m.user_id)]));
+}
+
+/**
+ * Quem recebe o que acontece DENTRO de um canal (mensagens, edições, reações, "digitando", menções, push, voz):
+ * só quem pode VER o canal. Conversa direta: os dois participantes. Antes eram todos os membros do servidor,
+ * e o conteúdo de canais privados chegava, pelo tempo real, a quem não tinha acesso.
+ */
 export async function channelAudience(channel) {
-  return channel.type === 'dm' ? dmMemberIds(channel.id) : serverMemberIds(channel.server_id);
+  return channelMemberIdsWith(channel, CHANNEL_PERM.VIEW_CHANNEL);
+}
+
+/** Canais de um servidor que este membro pode ver (opcionalmente só de um tipo). */
+export async function visibleServerChannels(serverId, member, type = null) {
+  const channels = type
+    ? await all('SELECT id, type, name, category_id FROM channels WHERE server_id = ? AND type = ? ORDER BY position, id', serverId, type)
+    : await all("SELECT id, type, name, category_id FROM channels WHERE server_id = ? AND type != 'dm' ORDER BY position, id", serverId);
+  if (!member) return [];
+  if (member.role === 'owner') return channels;
+  const rows = await all(
+    `SELECT o.channel_id, o.target_type, o.target_id, o.allow_bits, o.deny_bits
+     FROM channel_permission_overwrites o JOIN channels c ON c.id = o.channel_id WHERE c.server_id = ?`,
+    serverId,
+  );
+  const byChannel = new Map();
+  for (const o of rows) {
+    if (!byChannel.has(o.channel_id)) byChannel.set(o.channel_id, []);
+    byChannel.get(o.channel_id).push(o);
+  }
+  return channels.filter((c) => channelPermsFromRows(byChannel.get(c.id) || [], member, member.user_id) & CHANNEL_PERM.VIEW_CHANNEL);
 }
 
 /** Todos que compartilham algum servidor ou conversa direta com o usuário (incluindo ele). */
@@ -169,6 +216,7 @@ export function selfUser(u) {
     // Só para a própria pessoa: mostra o painel de administração. Cada rota de administração confere de novo no servidor.
     admin: isAdmin(u),
     owner: isOwner(u),
+    moderator: isModerator(u), // moderador do Papo: só a central de denúncias (conferido de novo em cada rota)
     rawNameColor: u.name_color,
     rawAvatarFrame: u.avatar_frame || null, // a escolha salva (pode estar pausada se for exclusiva e o Plus venceu)
     termsVersion: u.terms_version,
@@ -187,7 +235,14 @@ export async function usersByIds(ids, viewerId) {
   return new Map(rows.map((u) => [u.id, publicUser(u, viewerId)]));
 }
 
-const CHANNEL_COLUMNS = 'id, category_id AS "categoryId", type, name, topic, position, user_limit AS "userLimit", audio_bitrate AS "audioBitrate", audio_codec AS "audioCodec", noise_cancellation AS "noiseCancellation", screen_resolution AS "screenResolution", screen_fps AS "screenFps", screen_bitrate AS "screenBitrate", screen_user_limit AS "screenUserLimit"';
+// noiseCancellation sai como verdadeiro/falso (a coluna guarda 0/1). Antes saía o número 0, e o navegador, que
+// esperava `false`, mantinha a supressão de ruído ligada num canal em que ela estava desligada.
+const CHANNEL_COLUMNS = 'id, category_id AS "categoryId", type, name, topic, position, user_limit AS "userLimit", audio_bitrate AS "audioBitrate", audio_codec AS "audioCodec", (noise_cancellation <> 0) AS "noiseCancellation", screen_resolution AS "screenResolution", screen_fps AS "screenFps", screen_bitrate AS "screenBitrate", screen_user_limit AS "screenUserLimit"';
+
+/** Um canal de servidor no mesmo formato da estrutura do servidor (sem as permissões). */
+export async function channelConfigView(channelId) {
+  return (await get(`SELECT ${CHANNEL_COLUMNS} FROM channels WHERE id = ?`, channelId)) || null;
+}
 
 /** Tudo o que descreve a estrutura de um servidor (lido uma vez; serve para montar a visão de cada membro). */
 export async function loadServerParts(serverId) {
@@ -199,7 +254,57 @@ export async function loadServerParts(serverId) {
     serverId,
   );
   const memberCount = (await get('SELECT COUNT(*) AS c FROM members WHERE server_id = ?', serverId)).c;
-  return { categories, channels, overwrites, memberCount };
+  return { categories, channels, overwrites, memberCount, paused: await pausedServerImages([serverId]) };
+}
+
+/**
+ * Ícone e banner ANIMADOS de servidor são benefício do Papo Plus de quem os enviou: quando esse Plus termina, deixam de
+ * aparecer (o arquivo fica guardado e volta quando o Plus voltar), como o avatar e o banner animados do perfil. Antes
+ * continuavam animados para sempre depois do vencimento. Devolve os ids pausados entre os ícones/banners desses servidores.
+ */
+export async function pausedServerImages(serverIds) {
+  const ids = [...new Set(serverIds)];
+  if (!ids.length) return new Set();
+  const rows = await all(
+    `SELECT up.id FROM servers s JOIN uploads up ON up.id = s.icon OR up.id = s.banner
+     LEFT JOIN users u ON u.id = up.owner_id
+     WHERE s.id IN (${marks(ids)}) AND up.animated = 1 AND COALESCE(u.plus_until, 0) <= ?`,
+    ...ids, Date.now(),
+  );
+  return new Set(rows.map((r) => r.id));
+}
+
+/** Ícone e banner de um servidor como os outros devem ver (sem os animados pausados). */
+export async function visibleServerImages(server) {
+  const paused = await pausedServerImages([server.id]);
+  return { icon: paused.has(server.icon) ? null : server.icon, banner: paused.has(server.banner) ? null : server.banner };
+}
+
+/**
+ * O mesmo que loadServerParts para vários servidores de uma vez: 4 consultas no total, e não 4 por servidor
+ * (a carga inicial do app de quem está em 100 servidores fazia 400 consultas). Devolve Map(serverId -> partes).
+ */
+export async function loadServerPartsMany(serverIds) {
+  const ids = [...new Set(serverIds)];
+  const paused = await pausedServerImages(ids);
+  const out = new Map(ids.map((id) => [id, { categories: [], channels: [], overwrites: [], memberCount: 0, paused }]));
+  if (!ids.length) return out;
+  const m = marks(ids);
+  for (const { sid, ...c } of await all(`SELECT server_id AS sid, id, name, position FROM categories WHERE server_id IN (${m}) ORDER BY position, id`, ...ids)) {
+    out.get(sid).categories.push(c);
+  }
+  for (const { sid, ...c } of await all(`SELECT server_id AS sid, ${CHANNEL_COLUMNS} FROM channels WHERE server_id IN (${m}) ORDER BY position, id`, ...ids)) {
+    out.get(sid).channels.push(c);
+  }
+  for (const { sid, ...o } of await all(
+    `SELECT c.server_id AS sid, o.channel_id, o.target_type, o.target_id, o.allow_bits, o.deny_bits
+     FROM channel_permission_overwrites o JOIN channels c ON c.id = o.channel_id WHERE c.server_id IN (${m})`,
+    ...ids,
+  )) out.get(sid).overwrites.push(o);
+  for (const r of await all(`SELECT server_id, COUNT(*) AS c FROM members WHERE server_id IN (${m}) GROUP BY server_id`, ...ids)) {
+    out.get(r.server_id).memberCount = r.c;
+  }
+  return out;
 }
 
 /** Visão do servidor para UM membro: só os canais que ele pode ver, com as permissões dele. */
@@ -210,19 +315,29 @@ export function serializeServerWith(server, member, parts) {
     byChannel.get(o.channel_id).push(o);
   }
   const channels = [];
+  const managesAll = (permsOf(server, member) & P.MANAGE_CHANNELS) === P.MANAGE_CHANNELS;
   for (const c of parts.channels) {
     const rows = byChannel.get(c.id) || [];
-    if (!(channelPermsFromRows(rows, member, member.user_id) & CHANNEL_PERM.VIEW_CHANNEL)) continue;
+    const myPerms = channelPermsFromRows(rows, member, member.user_id);
+    if (!(myPerms & CHANNEL_PERM.VIEW_CHANNEL)) continue;
+    // As regras de permissão (quem foi liberado ou bloqueado) só vão para quem pode editá-las.
+    const canManage = managesAll || !!(myPerms & CHANNEL_PERM.MANAGE_CHANNEL);
     channels.push({
       ...c,
-      permissionOverwrites: rows.map((o) => ({ channelId: o.channel_id, targetType: o.target_type, targetId: o.target_id, allow: o.allow_bits, deny: o.deny_bits })),
+      myPerms,
+      // Só leitura, para o app mostrar o cadeado: o canal está fechado para os membros comuns (regra do cargo
+      // "member" nega "ver o canal"). Vai só para quem já vê o canal e não diz quem foi liberado.
+      private: rows.some((o) => o.target_type === 'role' && o.target_id === 'member' && (o.deny_bits & CHANNEL_PERM.VIEW_CHANNEL) !== 0),
+      permissionOverwrites: canManage
+        ? rows.map((o) => ({ channelId: o.channel_id, targetType: o.target_type, targetId: o.target_id, allow: o.allow_bits, deny: o.deny_bits }))
+        : [],
     });
   }
   return {
     id: server.id,
     name: server.name,
-    icon: server.icon,
-    banner: server.banner,
+    icon: parts.paused?.has(server.icon) ? null : server.icon,
+    banner: parts.paused?.has(server.banner) ? null : server.banner,
     description: server.description,
     ownerId: server.owner_id,
     systemChannelId: server.system_channel_id,
@@ -302,6 +417,9 @@ export async function serializeMessages(rows, viewerId) {
       pinned: !!r.pinned_at,
       editedAt: r.edited_at,
       createdAt: r.created_at,
+      // Só nas mensagens da própria pessoa (e só nos 3 dias em que o servidor guarda): o aplicativo reconhece o que
+      // já foi entregue e tira da fila de envio, sem mandar de novo.
+      ...(viewerId && r.author_id === viewerId && r.client_nonce ? { nonce: r.client_nonce } : {}),
     };
   });
 }

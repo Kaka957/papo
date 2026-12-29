@@ -149,6 +149,10 @@ describe('migração', () => {
     await ana.login('ana', 'senha-da-ana-123');
     assert.equal(ana.me.displayName, 'Ana Ávila 🌟');
     assert.equal(ana.me.plus, true, 'Plus permanente preservado');
+    // Etapa 8: o Plus antigo vira concessão da equipe (sem isso, um recálculo o apagaria)
+    const row = await app.db.get('SELECT plus_until, plus_grant_until, plus_paid_until FROM users WHERE username = ?', 'ana');
+    assert.equal(Number(row.plus_grant_until), Number(row.plus_until));
+    assert.equal(Number(row.plus_paid_until), 0);
     assert.equal(ana.me.nameColor, '#ff00aa');
     assert.match(ana.me.bio, /coração, ação, não/);
     // sessão antiga (token do SQLite) continua válida

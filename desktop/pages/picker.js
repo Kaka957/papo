@@ -72,7 +72,30 @@ async function share() {
   busy = true;
   shareBtn.disabled = true;
   shareBtn.textContent = 'Compartilhando…';
-  await window.papoPicker.choose(selected);
+  const audio = $('audio');
+  await window.papoPicker.choose(selected, { audio: !$('audio-row').hidden && !audio.disabled && audio.checked });
+}
+
+// Som do computador (Friend-PC): a opção só aparece quando o Papo pediu som; fica desligada (com o motivo) quando
+// este Windows não consegue separar o som do próprio Papo. A escolha fica guardada neste computador.
+const AUDIO_KEY = 'papo.picker.audio';
+async function setupAudio() {
+  let info = null;
+  try { info = await window.papoPicker.info(); } catch { /* sem informação: sem a opção */ }
+  const a = info?.audio;
+  if (!a?.requested) return;
+  const row = $('audio-row');
+  const box = $('audio');
+  row.hidden = false;
+  if (a.systemAudio !== 'exclude-self') {
+    box.checked = false;
+    box.disabled = true;
+    row.classList.add('off');
+    $('audio-note').textContent = a.reason || 'Este computador não permite enviar o som.';
+    return;
+  }
+  box.checked = localStorage.getItem(AUDIO_KEY) !== '0';
+  box.addEventListener('change', () => { try { localStorage.setItem(AUDIO_KEY, box.checked ? '1' : '0'); } catch { /* ignora */ } });
 }
 
 async function refresh() {
@@ -132,5 +155,6 @@ document.addEventListener('keydown', (e) => {
 
 render();
 refresh();
+setupAudio();
 // Miniaturas "ao vivo": atualiza a cada 3 s enquanto o seletor está aberto.
 setInterval(() => { if (!busy) refresh(); }, 3000);

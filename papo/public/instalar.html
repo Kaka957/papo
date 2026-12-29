@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Instalar o PAPO</title>
+  <meta name="description" content="Instale o PAPO no Android pelo navegador, no iPhone pelo Safari ou baixe o aplicativo para Windows. Sem loja de aplicativos.">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#0b0e14">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="PAPO">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <link rel="icon" href="/img/logo.svg" type="image/svg+xml">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+  <link rel="preload" href="/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/css/tokens.css">
+  <link rel="stylesheet" href="/css/instalar.css">
+  <script src="/js/instalar.js" defer></script>
+</head>
+<body>
+<!-- Central de instalação do app (PWA). O botão "Instalar" só aparece quando o navegador oferece a instalação de
+     verdade (evento beforeinstallprompt); nos outros casos ficam os passos do menu. Sem JavaScript, tudo aparece. -->
+<header class="top">
+  <a class="brand" href="/"><img src="/img/logo.svg" alt="" width="28" height="28">PAPO</a>
+  <a class="top-link" href="/entrar">Entrar</a>
+</header>
+
+<main id="conteudo">
+  <section class="intro" aria-labelledby="t">
+    <img class="app-icon" src="/img/apple-touch-icon.png" alt="Ícone do PAPO" width="76" height="76">
+    <div>
+      <h1 id="t">Instale o PAPO</h1>
+      <p class="lead">Use o PAPO como um aplicativo: ícone na tela inicial e janela própria, com a mesma conta de sempre. Sem loja de aplicativos.</p>
+    </div>
+  </section>
+
+  <div class="detected" data-detected role="status" aria-live="polite" hidden>
+    <p data-detected-text></p>
+    <div class="detected-actions" data-detected-actions></div>
+  </div>
+
+  <nav class="seg" aria-label="Escolha o aparelho" data-tabs hidden>
+    <button type="button" data-tab="android" aria-controls="android" aria-pressed="false">Android</button>
+    <button type="button" data-tab="iphone" aria-controls="iphone" aria-pressed="false">iPhone e iPad</button>
+    <button type="button" data-tab="computador" aria-controls="computador" aria-pressed="false">Computador</button>
+  </nav>
+
+  <section class="panel" id="android" data-panel="android" aria-labelledby="android-t">
+    <div class="panel-head">
+      <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg></span>
+      <div>
+        <h2 id="android-t">Android</h2>
+        <p class="muted">A instalação é feita pelo navegador. Não precisa da Play Store.</p>
+      </div>
+    </div>
+    <div class="install-box" data-install-box hidden>
+      <button class="btn primary" type="button" data-install>Instalar o PAPO</button>
+      <p class="muted small">O navegador pede a confirmação. Depois, o PAPO aparece na tela inicial.</p>
+    </div>
+    <h3 class="steps-title" data-steps-title>Pelo menu do Chrome</h3>
+    <ol class="steps">
+      <li><span class="n" aria-hidden="true">1</span><div>Abra esta página no <strong>Google Chrome</strong>.</div></li>
+      <li><span class="n" aria-hidden="true">2</span><div>Toque no menu <span class="glyph" aria-label="três pontinhos" role="img"><svg viewBox="0 0 24 24" focusable="false"><circle cx="12" cy="5.5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="18.5" r="1.6"/></svg></span>, no canto de cima.</div></li>
+      <li><span class="n" aria-hidden="true">3</span><div>Toque em <strong>Instalar app</strong>. Em algumas versões do Chrome, a opção se chama <strong>Adicionar à tela inicial</strong>; nesse caso, escolha <strong>Instalar</strong> em seguida.</div></li>
+      <li><span class="n" aria-hidden="true">4</span><div>Confirme. O ícone do PAPO aparece na tela inicial e o app abre em janela própria.</div></li>
+    </ol>
+    <p class="note">Outros navegadores para Android podem ter uma opção parecida no menu, com o nome “Instalar” ou “Adicionar à tela inicial”. Se não encontrar, abra esta página no Chrome.</p>
+  </section>
+
+  <section class="panel" id="iphone" data-panel="iphone" aria-labelledby="iphone-t">
+    <div class="panel-head">
+      <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M10.5 5h3"/></svg></span>
+      <div>
+        <h2 id="iphone-t">iPhone e iPad</h2>
+        <p class="muted">No iPhone, o PAPO é instalado pelo Safari, com “Adicionar à Tela de Início”. Não precisa da App Store.</p>
+      </div>
+    </div>
+    <div class="warn" data-ios-other hidden>
+      <p><strong>Abra esta página no Safari.</strong> Você está em outro navegador ou no navegador de dentro de um aplicativo. Nele, o caminho para instalar é diferente ou não existe.</p>
+      <div class="copy-row">
+        <input type="text" readonly value="" aria-label="Endereço desta página" data-copy-value>
+        <button class="btn secondary" type="button" data-copy>Copiar endereço</button>
+      </div>
+      <p class="small">Depois, abra o Safari, cole o endereço e siga os passos abaixo.</p>
+    </div>
+    <ol class="steps">
+      <li><span class="n" aria-hidden="true">1</span><div>Abra esta página no <strong>Safari</strong>.</div></li>
+      <li><span class="n" aria-hidden="true">2</span><div>Toque em <strong>Compartilhar</strong> <span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M12 3v11M8 7l4-4 4 4"/><path d="M8.5 10H6.5a1.5 1.5 0 0 0-1.5 1.5v8A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5v-8A1.5 1.5 0 0 0 17.5 10h-2"/></svg></span> (o quadrado com uma seta para cima). Se ele não aparecer, toque antes em <span class="glyph" role="img" aria-label="três pontinhos"><svg viewBox="0 0 24 24" focusable="false"><circle cx="5.5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="18.5" cy="12" r="1.6"/></svg></span>.</div></li>
+      <li><span class="n" aria-hidden="true">3</span><div>Role a lista e toque em <strong>Adicionar à Tela de Início</strong> <span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><rect x="4" y="4" width="16" height="16" rx="3.5"/><path d="M12 8.5v7M8.5 12h7"/></svg></span>.</div></li>
+      <li><span class="n" aria-hidden="true">4</span><div>Confira o nome <strong>PAPO</strong> e toque em <strong>Adicionar</strong>. Se aparecer a opção <strong>Abrir como App Web</strong>, deixe-a ligada.</div></li>
+    </ol>
+    <p class="note">Abra o PAPO sempre pelo ícone da Tela de Início: ele abre em tela cheia e é por ele que o iPhone permite as notificações do PAPO.</p>
+  </section>
+
+  <section class="panel" id="computador" data-panel="computador" aria-labelledby="pc-t">
+    <div class="panel-head">
+      <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></span>
+      <div>
+        <h2 id="pc-t">Computador</h2>
+        <p class="muted">No Windows, o aplicativo próprio do PAPO. Em qualquer computador, também dá para instalar pelo navegador.</p>
+      </div>
+    </div>
+    <div class="opts">
+      <div class="opt">
+        <h3>Aplicativo para Windows</h3>
+        <p>Detecta jogos e músicas automaticamente e fica na bandeja do sistema. Windows 10 ou 11, 64 bits.</p>
+        <a class="btn primary" href="https://github.com/Kaka957/papo/releases/latest" rel="noopener">Baixar para Windows</a>
+        <p class="muted small">O arquivo vem da página oficial de versões do PAPO no GitHub.</p>
+      </div>
+      <div class="opt">
+        <h3>Pelo navegador</h3>
+        <p>No Chrome ou no Edge, o PAPO pode ser instalado como aplicativo, com janela própria.</p>
+        <div class="install-box" data-install-box hidden>
+          <button class="btn secondary" type="button" data-install>Instalar pelo navegador</button>
+        </div>
+        <p class="muted small" data-pc-manual>Procure o ícone de instalar na barra de endereço, ou a opção de instalar o PAPO no menu do navegador.</p>
+      </div>
+    </div>
+  </section>
+
+  <p class="foot-links"><a href="/entrar">Entrar no PAPO</a><span aria-hidden="true">·</span><a href="/cadastro">Criar conta</a><span aria-hidden="true">·</span><a href="/termos">Termos</a><span aria-hidden="true">·</span><a href="/privacidade">Privacidade</a></p>
+</main>
+</body>
+</html>

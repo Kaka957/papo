@@ -1,7 +1,7 @@
 // Inscrição em notificações push (Web Push).
 import { get, run } from '../db.js';
 import { fail, limit, limiters } from '../http.js';
-import { pushPublicKey, pushTest } from '../push.js';
+import { pushPublicKey, pushTest, pushEndpointAllowed } from '../push.js';
 
 const MAX_SUBS_PER_USER = 10;
 const b64url = /^[A-Za-z0-9_-]{16,256}={0,2}$/;
@@ -17,6 +17,8 @@ export default function register(r) {
     const p256dh = String(sub.keys?.p256dh || '');
     const auth = String(sub.keys?.auth || '');
     if (!/^https:\/\/[^\s]{10,1000}$/.test(endpoint) || !b64url.test(p256dh) || !b64url.test(auth)) fail(400, 'Inscrição de notificação inválida.');
+    // Só serviços de push conhecidos: o servidor não envia nada para endereços escolhidos por quem se inscreve.
+    if (!pushEndpointAllowed(endpoint)) fail(400, 'Inscrição de notificação inválida: serviço de push desconhecido.');
     const mode = b.mode === 'mentions' ? 'mentions' : 'all';
     const ua = String(ctx.req.headers['user-agent'] || '').slice(0, 200);
     const count = (await get('SELECT COUNT(*) AS c FROM push_subscriptions WHERE user_id = ? AND endpoint <> ?', ctx.user.id, endpoint)).c;

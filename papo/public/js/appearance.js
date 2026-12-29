@@ -1,4 +1,5 @@
-// Aparência: tema, densidade, escala da interface, tamanho da fonte do chat, animações e formato da hora.
+// Aparência: tema, densidade, escala da interface, tamanho da fonte do chat, animações e formato da hora — e, desde
+// a Etapa 7, as opções de acessibilidade: contraste alto e links sempre sublinhados.
 //
 // Onde fica guardado:
 //  - Na CONTA (servidor, coluna users.settings): vale em todos os aparelhos e muda em tempo real neles.
@@ -9,13 +10,12 @@ import { S, emit } from './state.js';
 import { PATCH } from './api.js';
 import { setHour12 } from './dom.js';
 
-export const DEFAULTS = { theme: 'dark', density: 'comfortable', scale: 100, fontSize: 15, motion: 'system', timeFormat: '24h' };
+export const DEFAULTS = { theme: 'dark', density: 'comfortable', scale: 100, fontSize: 15, motion: 'system', timeFormat: '24h', contrast: 'normal', underlineLinks: false };
 export const THEMES = [
   ['dark', 'Escuro', 'O visual padrão do Papo.'],
   ['darker', 'Meia-noite', 'Ainda mais escuro, quase preto. Bom em telas OLED e à noite.'],
   ['light', 'Claro', 'Fundo claro para ambientes iluminados.'],
 ];
-const THEME_COLOR = { dark: '#0d0e14', darker: '#000000', light: '#e6e7ee' };
 
 const LOCAL_KEY = 'papo.appearance.local'; // { deviceOnly: bool, values: {...} }
 const CACHE_KEY = 'papo.appearance.cache'; // o que está valendo (para aplicar já na abertura)
@@ -31,6 +31,8 @@ function clean(v = {}) {
   if (Number.isInteger(v.fontSize) && v.fontSize >= 12 && v.fontSize <= 20) out.fontSize = v.fontSize;
   if (['system', 'reduce', 'full'].includes(v.motion)) out.motion = v.motion;
   if (['24h', '12h'].includes(v.timeFormat)) out.timeFormat = v.timeFormat;
+  if (['normal', 'high'].includes(v.contrast)) out.contrast = v.contrast;
+  if (typeof v.underlineLinks === 'boolean') out.underlineLinks = v.underlineLinks;
   return out;
 }
 
@@ -53,13 +55,18 @@ export function apply(v = current()) {
   root.dataset.theme = v.theme;
   root.dataset.density = v.density;
   root.dataset.motion = v.motion;
+  // Acessibilidade: o CSS (app.css) reforça textos secundários e bordas e sublinha os links, só com tokens do tema.
+  if (v.contrast === 'high') root.dataset.contrast = 'high'; else delete root.dataset.contrast;
+  if (v.underlineLinks) root.dataset.links = 'underline'; else delete root.dataset.links;
   const z = v.scale / 100;
   // A escala usa o "zoom" do CSS (o navegador não deixa sites mudarem o zoom dele). O código de posicionamento
   // (menus, dicas, gestos) divide as coordenadas por --zoom, e as alturas em vh são compensadas no CSS.
   root.style.zoom = z === 1 ? '' : String(z);
   root.style.setProperty('--zoom', String(z));
   root.style.setProperty('--chat-fs', v.fontSize + 'px');
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', THEME_COLOR[v.theme]);
+  // cor da barra do navegador/sistema: vem do token --theme-color do tema (css/tokens.css)
+  const themeColor = getComputedStyle(root).getPropertyValue('--theme-color').trim();
+  if (themeColor) document.querySelector('meta[name="theme-color"]')?.setAttribute('content', themeColor);
   root.style.colorScheme = v.theme === 'light' ? 'light' : 'dark';
   const timeChanged = timeFormat !== v.timeFormat;
   timeFormat = v.timeFormat;

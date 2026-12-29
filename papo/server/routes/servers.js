@@ -6,16 +6,21 @@ import { verifyPassword } from '../auth.js';
 import * as v from '../validate.js';
 import {
   P, ALL_PERMS, DEFAULT_MOD_PERMS, DEFAULT_MEMBER_PERMS, ROLE_RANK, CHANNEL_PERM, ALL_CHANNEL_PERMS, channelPermissions, requireMember, requirePerm,
-  serializeServer, serializeMember, publicUser, serializeMessage, serverMemberIds,
+  serializeServer, serializeMember, publicUser, serializeMessage, serverMemberIds, channelAudience, visibleServerChannels, channelConfigView,
+  visibleServerImages,
 } from '../model.js';
+import { config } from '../config.js';
 import { emitToUsers } from '../realtime.js';
-import { emitServer, broadcastServerUpdate } from '../events.js';
+import { emitServer, broadcastServerUpdate, sendServerView } from '../events.js';
 import { claimUpload, releaseUpload } from './auth.js';
 import * as voice from '../voice.js';
+import { audit, listAudit, isPrivateChannel, permDiff } from '../audit.js';
 
 const MAX_SERVERS_PER_USER = 100;
 const MAX_CHANNELS = 200;
 const MAX_CATEGORIES = 50;
+/** Nome do canal no registro de atividades: #geral ou "Sala (voz)". */
+const chanLabel = (type, name) => (type === 'voice' ? name + ' (voz)' : '#' + name);
 
 function channelName(raw, type) {
   if (type === 'text') {
@@ -43,15 +48,21 @@ async function ensureCanJoinMore(userId) {
 async function systemJoinMessage(serverId, userId) {
   const s = await get('SELECT system_channel_id FROM servers WHERE id = ?', serverId);
   if (!s?.system_channel_id) return;
-  const ch = await get("SELECT id FROM channels WHERE id = ? AND type = 'text'", s.system_channel_id);
+  const ch = await get("SELECT id, type, server_id FROM channels WHERE id = ? AND type = 'text'", s.system_channel_id);
   if (!ch) return;
   const id = await insert('INSERT INTO messages (channel_id, author_id, type, content, created_at) VALUES (?,?,2,?,?)', ch.id, userId, '', Date.now());
-  await emitServer(serverId, 'message_create', await serializeMessage(await get('SELECT * FROM messages WHERE id = ?', id), 0));
+  // O canal de boas-vindas pode ser privado: o aviso vai só para quem vê o canal.
+  emitToUsers(await channelAudience(ch), 'message_create', await serializeMessage(await get('SELECT * FROM messages WHERE id = ?', id), 0));
 }
 
 async function removeMember(serverId, userId, reason) {
   await run('DELETE FROM members WHERE server_id = ? AND user_id = ?', serverId, userId);
   await run(`DELETE FROM read_states WHERE user_id = ? AND channel_id IN (SELECT id FROM channels WHERE server_id = ?)`, userId, serverId);
+  // Regras de canal feitas para esta pessoa: as LIBERAÇÕES deixam de valer (se ela voltar com um convite, não
+  // recupera sozinha o acesso a canais privados); os BLOQUEIOS continuam (sair e voltar não desfaz um bloqueio).
+  const inServer = 'channel_id IN (SELECT id FROM channels WHERE server_id = ?)';
+  await run(`UPDATE channel_permission_overwrites SET allow_bits = 0 WHERE target_type = 'user' AND target_id = ? AND ${inServer}`, String(userId), serverId);
+  await run(`DELETE FROM channel_permission_overwrites WHERE target_type = 'user' AND target_id = ? AND deny_bits = 0 AND ${inServer}`, String(userId), serverId);
   voice.kickUserFromServer(userId, serverId);
   await emitServer(serverId, 'member_remove', { serverId, userId });
   emitToUsers([userId], 'server_delete', { serverId, reason });
@@ -73,7 +84,13 @@ function channelSettings(body, type, current = null) {
     return value;
   };
   if (type === 'voice') {
-    out.userLimit = int('userLimit', current?.user_limit ?? 0, 0, 99);
+    // As chamadas são em malha: acima de config.maxVoicePerRoom pessoas a chamada não se sustenta. O limite do
+    // canal pode ser menor, nunca maior (canais antigos com valor maior continuam valendo pelo teto técnico).
+    const cap = config.maxVoicePerRoom;
+    if (body.userLimit != null && Number.isInteger(Number(body.userLimit)) && Number(body.userLimit) > cap) {
+      fail(400, `O limite de pessoas do canal pode ser no máximo ${cap}: é o máximo que uma chamada do Papo suporta.`);
+    }
+    out.userLimit = int('userLimit', Math.min(current?.user_limit ?? 0, cap), 0, cap);
     out.audioBitrate = int('audioBitrate', current?.audio_bitrate ?? 64000, 32000, 256000);
     out.audioCodec = body.audioCodec ?? current?.audio_codec ?? 'auto';
     if (!['auto','opus'].includes(out.audioCodec)) fail(400, 'Codec de áudio inválido.');
@@ -89,23 +106,45 @@ function channelSettings(body, type, current = null) {
   return out;
 }
 
-async function saveChannelOverwrites(channelId, raw) {
-  if (raw == null) return;
+/**
+ * Confere a lista INTEIRA de regras de permissão antes de gravar qualquer coisa. Devolve a lista limpa (sem regras
+ * vazias) ou recusa com 400. Antes a lista era gravada item por item depois de apagar a anterior: um item inválido
+ * no meio deixava o canal com regras pela metade — um canal privado podia virar público por causa de um erro.
+ */
+async function parseOverwrites(serverId, raw) {
+  if (raw == null) return null;
   if (!Array.isArray(raw) || raw.length > 100) fail(400, 'Lista de permissões inválida.');
-  await run('DELETE FROM channel_permission_overwrites WHERE channel_id = ?', channelId);
   const seen = new Set();
+  const out = [];
   for (const item of raw) {
-    if (!item || !['role','user'].includes(item.targetType)) fail(400, 'Alvo de permissão inválido.');
-    const targetId = String(item.targetId ?? '');
-    if (item.targetType === 'role' && !['member','mod'].includes(targetId)) fail(400, 'Cargo inválido.');
-    if (item.targetType === 'user' && !/^\d+$/.test(targetId)) fail(400, 'Usuário inválido.');
-    if (item.targetType === 'user' && !await get('SELECT 1 FROM members WHERE server_id = (SELECT server_id FROM channels WHERE id = ?) AND user_id = ?', channelId, Number(targetId))) fail(400, 'O usuário não pertence ao servidor.');
+    if (!item || typeof item !== 'object' || !['role', 'user'].includes(item.targetType)) fail(400, 'Alvo de permissão inválido.');
+    let targetId = String(item.targetId ?? '');
+    if (item.targetType === 'role' && !['member', 'mod'].includes(targetId)) fail(400, 'Cargo inválido.');
+    if (item.targetType === 'user') {
+      if (!/^\d{1,15}$/.test(targetId)) fail(400, 'Usuário inválido.');
+      targetId = String(Number(targetId)); // "007" e "7" são a mesma pessoa
+    }
     const key = item.targetType + ':' + targetId;
     if (seen.has(key)) fail(400, 'Alvo de permissão duplicado.');
     seen.add(key);
     const allow = Number(item.allow ?? 0), deny = Number(item.deny ?? 0);
     if (!Number.isInteger(allow) || !Number.isInteger(deny) || allow < 0 || deny < 0 || allow > ALL_CHANNEL_PERMS || deny > ALL_CHANNEL_PERMS || (allow & deny)) fail(400, 'Bits de permissão inválidos.');
-    await run('INSERT INTO channel_permission_overwrites (channel_id,target_type,target_id,allow_bits,deny_bits) VALUES (?,?,?,?,?)', channelId, item.targetType, targetId, allow, deny);
+    // Liberar algo só para quem é membro. Um bloqueio pode continuar valendo para quem saiu do servidor
+    // (sair e voltar com um convite não desfaz o bloqueio).
+    if (item.targetType === 'user' && allow && !await get('SELECT 1 FROM members WHERE server_id = ? AND user_id = ?', serverId, Number(targetId))) {
+      fail(400, 'O usuário não pertence ao servidor.');
+    }
+    if (allow || deny) out.push({ targetType: item.targetType, targetId, allow, deny });
+  }
+  return out;
+}
+
+/** Troca as regras de um canal pelas da lista já conferida (use dentro de uma transação). */
+async function replaceOverwrites(channelId, list) {
+  if (list == null) return;
+  await run('DELETE FROM channel_permission_overwrites WHERE channel_id = ?', channelId);
+  for (const o of list) {
+    await run('INSERT INTO channel_permission_overwrites (channel_id,target_type,target_id,allow_bits,deny_bits) VALUES (?,?,?,?,?)', channelId, o.targetType, o.targetId, o.allow, o.deny);
   }
 }
 
@@ -167,6 +206,8 @@ export default function register(r) {
       await run(`UPDATE servers SET ${sets.join(', ')} WHERE id = ?`, ...vals, server.id);
       for (const f of old) await releaseUpload(f);
       await broadcastServerUpdate(server.id);
+      const FIELD = { name: 'nome', description: 'descrição', system_channel_id: 'canal de boas-vindas', icon: 'ícone', banner: 'banner' };
+      await audit(server.id, ctx.user, 'server-update', { detail: sets.map((s) => FIELD[s.split(' ')[0]]).filter(Boolean).join(', ') });
     }
     return { ok: true };
   });
@@ -208,6 +249,9 @@ export default function register(r) {
     await emitServer(server.id, 'member_update', await memberPayload(server.id, target));
     await emitServer(server.id, 'member_update', await memberPayload(server.id, ctx.user.id));
     await broadcastServerUpdate(server.id);
+    // O antigo dono vira moderador: se as regras de algum canal bloqueiam moderadores, ele sai da chamada de lá.
+    await voice.enforceServerAccess(server.id);
+    await audit(server.id, ctx.user, 'owner-transfer', { target: await get('SELECT id, username FROM users WHERE id = ?', target) });
     return { ok: true };
   });
 
@@ -244,8 +288,14 @@ export default function register(r) {
     const target = await get('SELECT * FROM members WHERE server_id = ? AND user_id = ?', server.id, ctx.params.userId);
     if (!target) fail(404, 'Membro não encontrado.');
     if (target.role === 'owner') fail(400, 'Não é possível alterar o cargo do dono.');
+    if (target.role === b.role) return { ok: true };
     await run('UPDATE members SET role = ? WHERE server_id = ? AND user_id = ?', b.role, server.id, target.user_id);
+    await audit(server.id, ctx.user, 'member-role', { target: await get('SELECT id, username FROM users WHERE id = ?', target.user_id), detail: b.role === 'mod' ? 'moderador' : 'membro' });
     await emitServer(server.id, 'member_update', await memberPayload(server.id, target.user_id));
+    // As regras dos canais valem por cargo: a lista de canais que a pessoa vê muda junto com o cargo. Antes ela
+    // só mudava ao recarregar a página (e quem perdia o acesso continuava recebendo o canal até lá).
+    await sendServerView(server.id, target.user_id);
+    await voice.enforceServerAccess(server.id);
     return { ok: true };
   });
 
@@ -257,6 +307,7 @@ export default function register(r) {
     if (target.user_id === ctx.user.id) fail(400, 'Use "Sair do servidor".');
     if (ROLE_RANK[target.role] >= ROLE_RANK[member.role]) fail(403, 'Você não pode expulsar alguém com cargo igual ou superior ao seu.');
     await removeMember(server.id, target.user_id, 'kick');
+    await audit(server.id, ctx.user, 'member-kick', { target: await get('SELECT id, username FROM users WHERE id = ?', target.user_id) });
     return { ok: true };
   });
 
@@ -295,13 +346,24 @@ export default function register(r) {
       }
     });
     await removeMember(server.id, targetId, 'ban');
-    for (const m of deleted) await emitServer(server.id, 'message_delete', { id: m.id, channelId: m.channel_id });
+    // Cada canal avisa só quem pode vê-lo (nem os números das mensagens de canais privados vazam).
+    const byChannel = new Map();
+    for (const m of deleted) { if (!byChannel.has(m.channel_id)) byChannel.set(m.channel_id, []); byChannel.get(m.channel_id).push(m.id); }
+    for (const [cid, ids] of byChannel) {
+      const audience = await channelAudience({ id: cid, type: 'text', server_id: server.id });
+      for (const id of ids) emitToUsers(audience, 'message_delete', { id, channelId: cid });
+    }
+    await audit(server.id, ctx.user, 'member-ban', {
+      target: await get('SELECT id, username FROM users WHERE id = ?', targetId),
+      detail: [reason && 'Motivo: ' + reason, deleted.length && `${deleted.length} mensagem(ns) apagada(s)`].filter(Boolean).join(' · '),
+    });
     return { ok: true };
   });
 
   r.delete('/api/servers/:serverId/bans/:userId', async (ctx) => {
     const { server } = await requirePerm(ctx.params.serverId, ctx.user.id, P.BAN);
-    await run('DELETE FROM bans WHERE server_id = ? AND user_id = ?', server.id, ctx.params.userId);
+    const res = await run('DELETE FROM bans WHERE server_id = ? AND user_id = ?', server.id, ctx.params.userId);
+    if (res.changes) await audit(server.id, ctx.user, 'member-unban', { target: await get('SELECT id, username FROM users WHERE id = ?', ctx.params.userId) || { id: ctx.params.userId } });
     return { ok: true };
   });
 
@@ -314,6 +376,9 @@ export default function register(r) {
     const mem = Number.isInteger(b.member) ? b.member & ALL_PERMS : server.perms_member;
     await run('UPDATE servers SET perms_mod = ?, perms_member = ? WHERE id = ?', mod, mem, server.id);
     await broadcastServerUpdate(server.id);
+    const diff = [['Moderadores', server.perms_mod, mod], ['Membros', server.perms_member, mem]]
+      .map(([who, a, z]) => { const d = permDiff(a, z); return d && `${who}: ${d}`; }).filter(Boolean).join(' · ');
+    if (diff) await audit(server.id, ctx.user, 'roles-update', { detail: diff });
     return { ok: true };
   });
 
@@ -334,6 +399,9 @@ export default function register(r) {
     }
     await run('INSERT INTO invites (code, server_id, creator_id, created_at, expires_at, max_uses) VALUES (?,?,?,?,?,?)',
       code, server.id, ctx.user.id, t, expiresIn ? t + expiresIn * 1000 : 0, maxUses);
+    // O código não vai para o registro (quem só pode expulsar ou banir não vê os convites).
+    const VALID = { 1800: '30 minutos', 3600: '1 hora', 21600: '6 horas', 43200: '12 horas', 86400: '1 dia', 604800: '7 dias' };
+    await audit(server.id, ctx.user, 'invite-create', { detail: `${maxUses ? `até ${maxUses} uso(s)` : 'usos ilimitados'} · ${expiresIn ? 'vale ' + VALID[expiresIn] : 'não expira'}` });
     return { invite: { code, expiresAt: expiresIn ? t + expiresIn * 1000 : 0, maxUses, uses: 0 } };
   });
 
@@ -359,6 +427,8 @@ export default function register(r) {
     const ctxm = await requireMember(inv.server_id, ctx.user.id);
     if (!(ctxm.perms & P.MANAGE_SERVER) && inv.creator_id !== ctx.user.id) fail(403, 'Você não tem permissão para isso.');
     await run('DELETE FROM invites WHERE code = ?', inv.code);
+    const creator = inv.creator_id ? await get('SELECT username FROM users WHERE id = ?', inv.creator_id) : null;
+    await audit(inv.server_id, ctx.user, 'invite-delete', { detail: creator ? `convite criado por @${creator.username}` : '' });
     return { ok: true };
   });
 
@@ -377,10 +447,11 @@ export default function register(r) {
     const s = await get('SELECT * FROM servers WHERE id = ?', inv.server_id);
     const memberCount = (await get('SELECT COUNT(*) AS c FROM members WHERE server_id = ?', s.id)).c;
     const onlineHint = null;
+    const { icon, banner } = await visibleServerImages(s); // animado de quem não tem mais Plus: pausado
     return {
       invite: {
         code: inv.code, expiresAt: inv.expires_at,
-        server: { id: s.id, name: s.name, icon: s.icon, banner: s.banner, description: s.description, memberCount, onlineHint },
+        server: { id: s.id, name: s.name, icon, banner, description: s.description, memberCount, onlineHint },
         alreadyMember: !!await get('SELECT 1 FROM members WHERE server_id = ? AND user_id = ?', s.id, ctx.user.id),
       },
     };
@@ -431,24 +502,36 @@ export default function register(r) {
     if ((await get('SELECT COUNT(*) AS c FROM channels WHERE server_id = ?', server.id)).c >= MAX_CHANNELS) fail(400, 'Limite de canais atingido.');
     const pos = (await get('SELECT COALESCE(MAX(position), -1) + 1 AS p FROM channels WHERE server_id = ?', server.id)).p;
     const cfg = channelSettings(b, type);
-    const id = await insert(
-      `INSERT INTO channels (server_id, category_id, type, name, topic, position, created_at,
-       user_limit,audio_bitrate,audio_codec,noise_cancellation,screen_resolution,screen_fps,screen_bitrate,screen_user_limit)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      server.id, categoryId, type, name, topic, pos, Date.now(),
-      cfg.userLimit ?? 0, cfg.audioBitrate ?? 64000, cfg.audioCodec ?? 'auto', cfg.noiseCancellation ?? 1,
-      cfg.screenResolution ?? '1080p', cfg.screenFps ?? 30, cfg.screenBitrate ?? 6000000, cfg.screenUserLimit ?? 2,
-    );
-    await saveChannelOverwrites(id, b.permissionOverwrites);
+    // Tudo é conferido ANTES de gravar, e canal + regras entram juntos: ou o canal nasce com as regras pedidas
+    // (ex.: privado), ou não é criado. Antes um erro nas regras deixava o canal criado — e público.
+    const overwrites = await parseOverwrites(server.id, b.permissionOverwrites);
+    const id = await tx(async () => {
+      const cid = await insert(
+        `INSERT INTO channels (server_id, category_id, type, name, topic, position, created_at,
+         user_limit,audio_bitrate,audio_codec,noise_cancellation,screen_resolution,screen_fps,screen_bitrate,screen_user_limit)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        server.id, categoryId, type, name, topic, pos, Date.now(),
+        cfg.userLimit ?? 0, cfg.audioBitrate ?? 64000, cfg.audioCodec ?? 'auto', cfg.noiseCancellation ?? 1,
+        cfg.screenResolution ?? '1080p', cfg.screenFps ?? 30, cfg.screenBitrate ?? 6000000, cfg.screenUserLimit ?? 2,
+      );
+      await replaceOverwrites(cid, overwrites);
+      return cid;
+    });
     await broadcastServerUpdate(server.id);
-    return { channel: { id, categoryId, type, name, topic, position: pos, ...cfg } };
+    await audit(server.id, ctx.user, 'channel-create', { target: { id, label: chanLabel(type, name) }, channel: { id }, detail: type === 'voice' ? 'canal de voz' : 'canal de texto' });
+    return { channel: { ...(await channelConfigView(id)), permissionOverwrites: (overwrites || []).map((o) => ({ channelId: id, ...o })) } };
   });
 
+  /**
+   * Canal que a pessoa pode gerenciar: precisa VER o canal (quem não vê recebe 404, como se ele não existisse) e
+   * ter "Gerenciar canais" no servidor ou "Gerenciar este canal" nas regras do canal.
+   */
   async function serverChannel(channelId, userId) {
     const ch = await get("SELECT * FROM channels WHERE id = ? AND type != 'dm'", channelId);
     if (!ch) fail(404, 'Canal não encontrado.');
     const { member, perms } = await requireMember(ch.server_id, userId);
     const channelPerms = await channelPermissions(ch, member, userId);
+    if (!(channelPerms & CHANNEL_PERM.VIEW_CHANNEL)) fail(404, 'Canal não encontrado.');
     if (!(perms & P.MANAGE_CHANNELS) && !(channelPerms & CHANNEL_PERM.MANAGE_CHANNEL)) fail(403, 'Você não tem permissão para gerenciar este canal.');
     return ch;
   }
@@ -468,25 +551,36 @@ export default function register(r) {
     const cfg = channelSettings(b, ch.type, ch);
     const cfgCols = { userLimit:'user_limit', audioBitrate:'audio_bitrate', audioCodec:'audio_codec', noiseCancellation:'noise_cancellation', screenResolution:'screen_resolution', screenFps:'screen_fps', screenBitrate:'screen_bitrate', screenUserLimit:'screen_user_limit' };
     for (const [key, col] of Object.entries(cfgCols)) if (key in cfg) { sets.push(`${col} = ?`); vals.push(cfg[key]); }
-    if (sets.length) {
-      await run(`UPDATE channels SET ${sets.join(', ')} WHERE id = ?`, ...vals, ch.id);
-      await broadcastServerUpdate(ch.server_id);
+    // Tudo conferido antes; nome, configurações e regras mudam juntos (ou nada muda).
+    const overwrites = 'permissionOverwrites' in b ? await parseOverwrites(ch.server_id, b.permissionOverwrites) : null;
+    if (!sets.length && overwrites == null) return { ok: true };
+    await tx(async () => {
+      if (sets.length) await run(`UPDATE channels SET ${sets.join(', ')} WHERE id = ?`, ...vals, ch.id);
+      await replaceOverwrites(ch.id, overwrites);
+    });
+    await broadcastServerUpdate(ch.server_id);
+    {
+      const COL = { name: 'nome', topic: 'tópico', category_id: 'categoria' };
+      const what = [...new Set(sets.map((s) => COL[s.split(' ')[0]] || 'configurações'))];
+      if (overwrites != null) what.push('permissões');
+      const label = chanLabel(ch.type, (await get('SELECT name FROM channels WHERE id = ?', ch.id))?.name || ch.name);
+      await audit(ch.server_id, ctx.user, 'channel-update', { target: { id: ch.id, label }, channel: ch, detail: what.join(', ') });
     }
-    if ('permissionOverwrites' in b) {
-      await saveChannelOverwrites(ch.id, b.permissionOverwrites);
-      await broadcastServerUpdate(ch.server_id);
-    }
+    // Quem perdeu o acesso (ou a permissão de entrar) sai da chamada deste canal na hora.
+    if (overwrites != null) await voice.enforceServerAccess(ch.server_id);
     return { ok: true };
   });
 
   r.delete('/api/channels/:channelId', async (ctx) => {
     const ch = await serverChannel(ctx.params.channelId, ctx.user.id);
     if (ch.type === 'voice') voice.kickFromChannel(ch.id);
+    const wasPrivate = await isPrivateChannel(ch.id); // calculado antes: as regras do canal somem com ele
     await tx(async () => {
       await run('UPDATE servers SET system_channel_id = NULL WHERE id = ? AND system_channel_id = ?', ch.server_id, ch.id);
       await run('DELETE FROM channels WHERE id = ?', ch.id);
     });
     await broadcastServerUpdate(ch.server_id);
+    await audit(ch.server_id, ctx.user, 'channel-delete', { target: { id: ch.id, label: chanLabel(ch.type, ch.name) }, channel: ch, channelPrivate: wasPrivate });
     return { ok: true };
   });
 
@@ -498,6 +592,7 @@ export default function register(r) {
     const pos = (await get('SELECT COALESCE(MAX(position), -1) + 1 AS p FROM categories WHERE server_id = ?', server.id)).p;
     const id = await insert('INSERT INTO categories (server_id, name, position) VALUES (?,?,?)', server.id, name, pos);
     await broadcastServerUpdate(server.id);
+    await audit(server.id, ctx.user, 'category-create', { target: { id, label: name } });
     return { category: { id, name, position: pos } };
   });
 
@@ -511,8 +606,10 @@ export default function register(r) {
   r.patch('/api/categories/:categoryId', async (ctx) => {
     const c = await serverCategory(ctx.params.categoryId, ctx.user.id);
     const b = await ctx.body();
-    await run('UPDATE categories SET name = ? WHERE id = ?', v.line(b.name, 'Nome da categoria', { min: 1, max: 100 }), c.id);
+    const name = v.line(b.name, 'Nome da categoria', { min: 1, max: 100 });
+    await run('UPDATE categories SET name = ? WHERE id = ?', name, c.id);
     await broadcastServerUpdate(c.server_id);
+    if (name !== c.name) await audit(c.server_id, ctx.user, 'category-update', { target: { id: c.id, label: name }, detail: `antes: ${c.name}` });
     return { ok: true };
   });
 
@@ -520,29 +617,42 @@ export default function register(r) {
     const c = await serverCategory(ctx.params.categoryId, ctx.user.id);
     await run('DELETE FROM categories WHERE id = ?', c.id); // canais ficam "sem categoria"
     await broadcastServerUpdate(c.server_id);
+    await audit(c.server_id, ctx.user, 'category-delete', { target: { id: c.id, label: c.name } });
     return { ok: true };
   });
 
+  // Registro de atividades (Etapa 9): ?type=membros|canais|mensagens|convites|servidor &offset=. Quem vê e o que
+  // aparece (sem canais que a pessoa não vê) está em server/audit.js.
+  r.get('/api/servers/:serverId/audit', async (ctx) => {
+    limit(limiters.search, 'audit:' + ctx.user.id, 'Muitas consultas. Aguarde um pouco.');
+    return listAudit(ctx.params.serverId, ctx.user, { type: ctx.query.get('type') || '', offset: ctx.query.get('offset') });
+  });
+
   // Reordenar: { categories: [id, ...], channels: [{ id, categoryId }, ...] } na ordem desejada.
+  // A lista de canais é a dos canais que a pessoa VÊ: um moderador que não vê um canal privado não sabe que ele
+  // existe (antes a lista tinha de incluir todos os canais e a reordenação falhava para ele). Os canais que ela
+  // não vê continuam no mesmo lugar e na mesma categoria.
   r.put('/api/servers/:serverId/layout', async (ctx) => {
-    const { server } = await requirePerm(ctx.params.serverId, ctx.user.id, P.MANAGE_CHANNELS);
+    const { server, member } = await requirePerm(ctx.params.serverId, ctx.user.id, P.MANAGE_CHANNELS);
     const b = await ctx.body();
     const cats = (await all('SELECT id FROM categories WHERE server_id = ?', server.id)).map((c) => c.id);
-    const chans = (await all('SELECT id FROM channels WHERE server_id = ?', server.id)).map((c) => c.id);
+    const current = await all('SELECT id, category_id FROM channels WHERE server_id = ? ORDER BY position, id', server.id);
+    const visible = new Set((await visibleServerChannels(server.id, member)).map((c) => c.id));
     const catSet = new Set(cats);
-    const chanSet = new Set(chans);
     const catOrder = Array.isArray(b.categories) ? b.categories : [];
     const chanOrder = Array.isArray(b.channels) ? b.channels : [];
     if (catOrder.length !== cats.length || new Set(catOrder).size !== cats.length || !catOrder.every((id) => catSet.has(id))) {
       fail(400, 'Lista de categorias inválida.');
     }
-    if (chanOrder.length !== chans.length || new Set(chanOrder.map((c) => c?.id)).size !== chans.length
-      || !chanOrder.every((c) => c && chanSet.has(c.id) && (c.categoryId == null || catSet.has(c.categoryId)))) {
+    if (chanOrder.length !== visible.size || new Set(chanOrder.map((c) => c?.id)).size !== visible.size
+      || !chanOrder.every((c) => c && visible.has(c.id) && (c.categoryId == null || catSet.has(c.categoryId)))) {
       fail(400, 'Lista de canais inválida.');
     }
+    const queue = [...chanOrder];
+    const finalOrder = current.map((c) => (visible.has(c.id) ? queue.shift() : { id: c.id, categoryId: c.category_id }));
     await tx(async () => {
       for (const [i, id] of catOrder.entries()) await run('UPDATE categories SET position = ? WHERE id = ?', i, id);
-      for (const [i, c] of chanOrder.entries()) await run('UPDATE channels SET position = ?, category_id = ? WHERE id = ?', i, c.categoryId ?? null, c.id);
+      for (const [i, c] of finalOrder.entries()) await run('UPDATE channels SET position = ?, category_id = ? WHERE id = ?', i, c.categoryId ?? null, c.id);
     });
     await broadcastServerUpdate(server.id);
     return { ok: true };

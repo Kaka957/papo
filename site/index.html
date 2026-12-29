@@ -3,40 +3,43 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>PAPO — converse com seus grupos por texto, voz e vídeo</title>
+  <title>PAPO — A conexão começa aqui</title>
   <meta name="description" content="O PAPO é uma plataforma de comunicação com servidores e canais, mensagens diretas, amigos, chamadas de voz e vídeo e compartilhamento de tela. Use no navegador ou no Windows.">
   <link rel="canonical" href="https://paposite-bay.vercel.app/">
-  <meta name="theme-color" content="#12131b">
+  <meta name="theme-color" content="#05070e">
   <meta name="color-scheme" content="dark">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="PAPO">
   <meta property="og:locale" content="pt_BR">
   <meta property="og:url" content="https://paposite-bay.vercel.app/">
-  <meta property="og:title" content="PAPO — texto, voz e vídeo para a sua comunidade">
+  <meta property="og:title" content="PAPO — A conexão começa aqui">
   <meta property="og:description" content="Servidores e canais, mensagens diretas, amigos, chamadas e compartilhamento de tela. No navegador e no Windows.">
-  <meta property="og:image" content="https://paposite-bay.vercel.app/img/chat.png">
-  <meta property="og:image:type" content="image/png">
-  <meta property="og:image:width" content="1280">
-  <meta property="og:image:height" content="800">
-  <meta property="og:image:alt" content="Tela do PAPO com um canal de texto, a lista de membros e os canais de texto e de voz.">
+  <meta property="og:image" content="https://paposite-bay.vercel.app/img/app/og-papo.jpg">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Tela do PAPO com um canal de texto, reações, a lista de membros e os canais de texto e de voz.">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="PAPO — texto, voz e vídeo para a sua comunidade">
+  <meta name="twitter:title" content="PAPO — A conexão começa aqui">
   <meta name="twitter:description" content="Servidores e canais, mensagens diretas, amigos, chamadas e compartilhamento de tela. No navegador e no Windows.">
-  <meta name="twitter:image" content="https://paposite-bay.vercel.app/img/chat.png">
-  <meta name="twitter:image:alt" content="Tela do PAPO com um canal de texto, a lista de membros e os canais de texto e de voz.">
+  <meta name="twitter:image" content="https://paposite-bay.vercel.app/img/app/og-papo.jpg">
+  <meta name="twitter:image:alt" content="Tela do PAPO com um canal de texto, reações, a lista de membros e os canais de texto e de voz.">
   <link rel="icon" href="img/logo.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="img/icon-192.png">
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebSite","name":"PAPO","url":"https://paposite-bay.vercel.app/","inLanguage":"pt-BR"}</script>
   <link rel="preload" href="fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <script src="js/boot.js"></script>
   <link rel="stylesheet" href="css/site.css">
   <noscript><link rel="stylesheet" href="css/noscript.css"></noscript>
-  <script src="config.js"></script>
+  <script src="config.js" defer></script>
   <script src="js/site.js" defer></script>
+  <script src="js/music.js" defer></script>
 </head>
 <body>
 <a class="skip" href="#conteudo">Pular para o conteúdo</a>
 <header class="top">
   <div class="wrap">
-    <a class="brand" href="./"><img src="img/logo.svg" alt="" width="34" height="34">PAPO</a>
+    <a class="brand" href="./"><img src="img/logo.svg" alt="" width="32" height="32">PAPO</a>
     <button class="menu-btn" type="button" aria-expanded="false" aria-controls="menu" aria-label="Abrir menu">
       <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path class="i-open" d="M4 7h16M4 12h16M4 17h16"/><path class="i-close" d="M6 6l12 12M18 6L6 18"/></svg>
     </button>
@@ -45,111 +48,473 @@
       <a href="#como-funciona">Como funciona</a>
       <a href="#baixar">Baixar</a>
       <a href="#faq">Perguntas</a>
+      <a href="suporte.html">Suporte</a>
       <a class="cta" data-app="/entrar" href="https://papo-api-u1wu.onrender.com/entrar">Entrar</a>
     </nav>
   </div>
 </header>
 
 <main id="conteudo">
-  <div class="hero">
-    <div class="wrap">
-      <div>
-        <span class="eyebrow">Texto · voz · vídeo</span>
-        <h1>Sua turma, seu grupo, sua comunidade: <em>num lugar só</em>.</h1>
-        <p class="lead">O PAPO reúne servidores com canais, mensagens diretas, lista de amigos, chamadas de voz e vídeo e compartilhamento de tela. Use no navegador ou no aplicativo para Windows, com a mesma conta.</p>
-        <div class="actions">
-          <a class="btn" href="#baixar">Baixar para Windows</a>
-          <a class="btn secondary" data-app="/cadastro" href="https://papo-api-u1wu.onrender.com/cadastro">Criar conta e usar no navegador</a>
-        </div>
-        <p class="note">Gratuito. Para maiores de 18 anos.</p>
-        <p class="note">Se o servidor estiver em repouso, a primeira abertura no navegador pode levar até um minuto.</p>
-      </div>
-      <div class="shot"><img src="img/chat.png" width="1280" height="800" alt="Tela do PAPO: canal #geral do servidor Clube do Livro com mensagens, lista de membros e canais de texto e de voz."></div>
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="hero-bg" aria-hidden="true">
+      <span class="beam b1"></span><span class="beam b2"></span><span class="beam b3"></span><span class="grid-lines"></span>
     </div>
-  </div>
-
-  <section id="recursos">
+    <div class="wrap hero-inner">
+      <div class="lockup">
+        <span class="mark"><img src="img/logo.svg" alt="" width="40" height="40"></span>
+        <span class="word">PAPO</span>
+        <span class="sep" aria-hidden="true"></span>
+        <span class="tag">Texto · voz · vídeo</span>
+      </div>
+      <h1 id="hero-title" class="display"><span class="ln"><span class="w"><span>A</span></span> <span class="w"><span>conexão</span></span></span> <span class="ln"><span class="w a1"><span>começa</span></span> <span class="w a2"><span>aqui.</span></span></span></h1>
+      <p class="lead">O PAPO reúne servidores com canais, mensagens diretas, amigos, chamadas de voz e vídeo e compartilhamento de tela. No navegador ou no aplicativo para Windows, com a mesma conta.</p>
+      <div class="actions">
+        <a class="btn btn-lg" href="#baixar">
+          <svg class="ico-fill" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 5.6l7.4-1v7H3zM11.6 4.4L21 3v8.6h-9.4zM3 12.6h7.4v7L3 18.4zM11.6 12.6H21V21l-9.4-1.4z"/></svg>
+          Baixar para Windows
+        </a>
+        <a class="btn secondary btn-lg" data-app="/entrar" href="https://papo-api-u1wu.onrender.com/entrar">
+          <svg class="ico-line" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.4 2.6 3.6 5.6 3.6 9s-1.2 6.4-3.6 9c-2.4-2.6-3.6-5.6-3.6-9S9.6 5.6 12 3z"/></svg>
+          Usar no navegador
+        </a>
+      </div>
+      <div class="hero-notes note">
+        <p><span class="nb">Gratuito</span><span class="dot-sep" aria-hidden="true">•</span><span class="nb">Para maiores de 18 anos</span></p>
+        <p>Se o servidor estiver em repouso, a primeira abertura no navegador pode levar até um minuto.</p>
+      </div>
+    </div>
     <div class="wrap">
-      <h2>O que você encontra no PAPO</h2>
-      <p class="sub">Tudo o que um grupo precisa para conversar, sem complicação.</p>
-      <div class="grid">
-        <div class="card"><h3>Servidores e canais</h3><p>Crie espaços para a sua comunidade, com canais de texto e de voz organizados em categorias.</p></div>
-        <div class="card"><h3>Convites</h3><p>Chame pessoas com um link de convite. Defina validade e limite de usos.</p></div>
-        <div class="card"><h3>Funções e permissões</h3><p>Dono, moderadores e membros, com permissões claras sobre quem pode convidar, apagar mensagens e moderar.</p></div>
-        <div class="card"><h3>Mensagens diretas</h3><p>Converse em particular com seus amigos e com quem está nos mesmos servidores que você. Não quer mais ouvir alguém? Bloqueie.</p></div>
-        <div class="card"><h3>Amigos e bloqueio</h3><p>Procure pelo nome de usuário, envie pedidos de amizade e veja quem está online. Bloqueou? A pessoa não consegue te mandar mensagem, pedido nem ligação.</p></div>
-        <div class="card"><h3>Chamadas de voz e vídeo</h3><p>Fale por voz, ligue a câmera e compartilhe a tela. A mídia vai direto entre as pessoas da chamada.</p></div>
-        <div class="card"><h3>Arquivos e imagens</h3><p>Envie fotos e arquivos nas conversas. O tipo de cada arquivo é conferido pelo conteúdo, não pela extensão.</p></div>
-        <div class="card"><h3>Mensagens ricas</h3><p>Respostas, reações, menções, mensagens fixadas, busca e texto com formatação.</p></div>
-        <div class="card"><h3>Seus dados, sob seu controle</h3><p>Baixe tudo o que o PAPO guarda sobre você ou exclua a conta quando quiser. Veja a <a data-app="/privacidade" href="https://papo-api-u1wu.onrender.com/privacidade">Política de Privacidade</a>.</p></div>
+      <div class="stage" data-stage>
+        <div class="stage-glow" aria-hidden="true"></div>
+        <div class="stage-rise">
+          <div class="stage-tilt">
+            <div class="layer l" aria-hidden="true"><img src="img/app/chamada-960.webp" alt="" width="960" height="600" loading="lazy" decoding="async"></div>
+            <div class="layer r" aria-hidden="true"><img src="img/app/amigos-960.webp" alt="" width="960" height="600" loading="lazy" decoding="async"></div>
+            <div class="screen"><img src="img/app/conversas-1600.webp" srcset="img/app/conversas-960.webp 960w, img/app/conversas-1600.webp 1600w" sizes="(max-width: 760px) 100vw, 960px" width="1600" height="1000" fetchpriority="high" alt="Tela do PAPO: canal #geral do servidor Turma do Sábado, com mensagens, reações, uma mensagem fixada, a lista de membros e os canais de texto e de voz."></div>
+            <span class="chip c1" aria-hidden="true"><span class="chip-in"><span class="dot"></span>Canais de texto e de voz</span></span>
+            <span class="chip c2" aria-hidden="true"><span class="chip-in"><span class="dot on"></span>Quem está online</span></span>
+          </div>
+        </div>
       </div>
     </div>
   </section>
 
-  <section class="alt" id="como-funciona">
+  <section id="recursos" aria-labelledby="recursos-t">
     <div class="wrap">
-      <h2>Como funciona</h2>
-      <p class="sub">Em poucos minutos você está conversando.</p>
-      <ol class="steps">
-        <li><h3>Crie sua conta</h3><p>Escolha um nome de usuário e uma senha. Se quiser, cadastre um e-mail para poder recuperar a senha depois.</p></li>
-        <li><h3>Entre ou crie um servidor</h3><p>Use um link de convite para entrar em uma comunidade, ou crie a sua em dois cliques.</p></li>
-        <li><h3>Converse do jeito que preferir</h3><p>Texto, voz, vídeo ou tela. No navegador ou no app para Windows: é a mesma conta e as mesmas conversas.</p></li>
+      <div class="sec-head reveal">
+        <span class="kicker">Recursos</span>
+        <h2 id="recursos-t">Tudo o que um grupo precisa, <span class="grad">num lugar só.</span></h2>
+        <p class="sub">Conversar, ligar, mostrar a tela e deixar o perfil do seu jeito. As imagens abaixo são capturas reais do aplicativo.</p>
+      </div>
+
+      <div class="features">
+        <article class="feature reveal" aria-labelledby="f-conversas">
+          <div class="feature-text">
+            <span class="feature-n" aria-hidden="true">01</span>
+            <h3 id="f-conversas">Conversas organizadas</h3>
+            <p>Cada servidor tem canais de texto e de voz, separados em categorias. As conversas ficam no lugar certo e qualquer pessoa entra no assunto sem se perder.</p>
+            <ul class="ticks">
+              <li>Respostas, reações e menções</li>
+              <li>Mensagens fixadas e busca</li>
+              <li>Texto com formatação, fotos e arquivos</li>
+            </ul>
+          </div>
+          <figure class="feature-media">
+            <a class="zoom" href="img/app/conversas-1600.webp" data-gallery="recursos" data-w="1600" data-h="1000" data-caption="Canal de texto com respostas, reações, menções e uma mensagem fixada.">
+              <img src="img/app/conversas-960.webp" srcset="img/app/conversas-960.webp 960w, img/app/conversas-1600.webp 1600w" sizes="(max-width: 880px) 100vw, 640px" width="960" height="600" loading="lazy" decoding="async" alt="Canal #geral do PAPO com mensagens, uma resposta, reações, uma menção e uma mensagem fixada, ao lado da lista de membros online.">
+            </a>
+          </figure>
+        </article>
+
+        <article class="feature flip reveal" aria-labelledby="f-chamadas">
+          <div class="feature-text">
+            <span class="feature-n" aria-hidden="true">02</span>
+            <h3 id="f-chamadas">Voz, vídeo e tela</h3>
+            <p>Entre numa sala de voz com um clique. Ligue a câmera ou compartilhe a tela quando precisar mostrar algo. A chamada pode ocupar a área principal, ficar acima da conversa ou num cantinho da tela.</p>
+            <ul class="ticks">
+              <li>Salas de voz nos servidores e chamadas no privado</li>
+              <li>Compartilhamento de tela em 720p a 30 fps (1080p a 60 fps com o Plus)</li>
+              <li>Tela cheia com um clique</li>
+            </ul>
+          </div>
+          <figure class="feature-media">
+            <a class="zoom" href="img/app/chamada-1600.webp" data-gallery="recursos" data-w="1600" data-h="1000" data-caption="Sala de voz com três pessoas, câmeras desligadas.">
+              <img src="img/app/chamada-960.webp" srcset="img/app/chamada-960.webp 960w, img/app/chamada-1600.webp 1600w" sizes="(max-width: 880px) 100vw, 640px" width="960" height="600" loading="lazy" decoding="async" alt="Sala de voz Geral com três pessoas conectadas, câmeras desligadas, e os controles de microfone, áudio, câmera, tela e sair.">
+            </a>
+          </figure>
+        </article>
+
+        <article class="feature reveal" aria-labelledby="f-perfil">
+          <div class="feature-text">
+            <span class="feature-n" aria-hidden="true">03</span>
+            <h3 id="f-perfil">Um perfil com a sua cara</h3>
+            <p>Escolha o status, escreva um recado que aparece num balão sobre a sua foto e conte um pouco sobre você. Cor de destaque, banner e foto completam o cartão.</p>
+            <ul class="ticks">
+              <li>Online, ausente, não perturbe ou invisível</li>
+              <li>8 molduras animadas: Aurora, Órbita e Sakura são grátis; outras 5 vêm com o Plus</li>
+              <li>Prévia ao vivo antes de salvar</li>
+            </ul>
+          </div>
+          <figure class="feature-media duo">
+            <a class="zoom" href="img/app/molduras-grade-720.webp" data-gallery="recursos" data-w="720" data-h="1300" data-caption="As 8 molduras animadas: 3 grátis e 5 exclusivas do Papo Plus.">
+              <img src="img/app/molduras-grade-440.webp" srcset="img/app/molduras-grade-440.webp 440w, img/app/molduras-grade-720.webp 720w" sizes="(max-width: 880px) 50vw, 330px" width="440" height="794" loading="lazy" decoding="async" alt="Grade com as 8 molduras animadas do PAPO: Nenhuma, Aurora, Órbita e Sakura grátis; Nebulosa, Fênix, Cristal, Neon e Realeza do Papo Plus.">
+            </a>
+            <a class="zoom card" href="img/app/perfil-636.webp" data-gallery="recursos" data-w="636" data-h="1352" data-caption="Cartão de perfil com moldura, recado, atividade e “Sobre mim”.">
+              <img src="img/app/perfil-400.webp" srcset="img/app/perfil-400.webp 400w, img/app/perfil-636.webp 636w" sizes="(max-width: 880px) 46vw, 300px" width="400" height="850" loading="lazy" decoding="async" alt="Cartão de perfil de Ana Souza com moldura Nebulosa, recado “Organizando a noite de sábado”, a atividade Jogando Xadrez e a seção Sobre mim.">
+            </a>
+          </figure>
+        </article>
+
+        <article class="feature flip reveal" aria-labelledby="f-atividade">
+          <div class="feature-text">
+            <span class="feature-n" aria-hidden="true">04</span>
+            <h3 id="f-atividade">Mostre o que está rolando</h3>
+            <p>No app para Windows, o PAPO reconhece o jogo, a música ou o programa aberto e mostra isso no seu perfil e na lista de amigos. No navegador, você escreve a sua atividade.</p>
+            <ul class="ticks">
+              <li>Quem vê: seus amigos e quem está nos mesmos servidores</li>
+              <li>Pode ser desligado a qualquer momento</li>
+              <li>No modo invisível, ninguém vê</li>
+            </ul>
+          </div>
+          <figure class="feature-media">
+            <a class="zoom" href="img/app/amigos-1600.webp" data-gallery="recursos" data-w="1600" data-h="1000" data-caption="Lista de amigos com a seção “Ativo agora”.">
+              <img src="img/app/amigos-960.webp" srcset="img/app/amigos-960.webp 960w, img/app/amigos-1600.webp 1600w" sizes="(max-width: 880px) 100vw, 640px" width="960" height="600" loading="lazy" decoding="async" alt="Lista de amigos online; na seção Ativo agora, Ana Souza aparece jogando Xadrez e Carla Mendes na sala de voz Geral.">
+            </a>
+          </figure>
+        </article>
+
+        <article class="feature reveal" aria-labelledby="f-plus">
+          <div class="feature-text">
+            <span class="feature-n plus" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M12 2.8l2.7 5.9 6.4.7-4.8 4.3 1.3 6.4L12 16.9l-5.6 3.2 1.3-6.4-4.8-4.3 6.4-.7z"/></svg></span>
+            <h3 id="f-plus">Papo Plus</h3>
+            <p>Benefícios extras ligados à conta, como selo ao lado do nome, cor do nome, molduras e emojis exclusivos, mensagens e arquivos maiores, avatar e banner animados e tela em Full HD.</p>
+            <p class="feature-note">O Plus é concedido pela administração do PAPO. Ainda não existe pagamento dentro do aplicativo.</p>
+          </div>
+          <figure class="feature-media">
+            <a class="zoom" href="img/app/plus-1600.webp" data-gallery="recursos" data-w="1600" data-h="1000" data-caption="Página do Papo Plus com a lista de benefícios.">
+              <img src="img/app/plus-960.webp" srcset="img/app/plus-960.webp 960w, img/app/plus-1600.webp 1600w" sizes="(max-width: 880px) 100vw, 640px" width="960" height="600" loading="lazy" decoding="async" alt="Página Papo Plus nas configurações, com o aviso de Plus ativo e a lista de benefícios.">
+            </a>
+          </figure>
+        </article>
+      </div>
+
+      <h3 class="more-t reveal">E também</h3>
+      <div class="bento stagger">
+        <article class="tile reveal">
+          <div class="ico"><svg class="ico-line" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6.5 6.5-6.5s6.5 2.9 6.5 6.5"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M21.5 20c0-2.9-1.8-5.3-4.4-6.2"/></svg></div>
+          <h4>Amigos e bloqueio</h4>
+          <p>Adicione pelo nome de usuário e veja quem está online. Quem você bloqueia não te manda mensagem, pedido nem ligação.</p>
+        </article>
+        <article class="tile reveal">
+          <div class="ico"><svg class="ico-line" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 5.5h16v11H9.5L4 20.5z"/><path d="M8.5 10.5h7M8.5 13.5h4"/></svg></div>
+          <h4>Mensagens diretas</h4>
+          <p>Converse em particular com amigos e com quem está nos mesmos servidores que você.</p>
+        </article>
+        <article class="tile reveal">
+          <div class="ico"><svg class="ico-line" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1.2 1.2"/><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1.2-1.2"/></svg></div>
+          <h4>Convites</h4>
+          <p>Chame pessoas com um link. Defina validade e limite de usos.</p>
+        </article>
+        <article class="tile reveal">
+          <div class="ico"><svg class="ico-line" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3l7.5 3v5.5c0 4.6-3.1 8-7.5 9.5-4.4-1.5-7.5-4.9-7.5-9.5V6z"/><path d="M9 12l2.2 2.2L15.5 10"/></svg></div>
+          <h4>Funções e permissões</h4>
+          <p>Dono, moderadores e membros, com regras claras sobre quem convida, apaga mensagens e modera.</p>
+        </article>
+        <article class="tile reveal">
+          <div class="ico"><svg class="ico-line" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z"/></svg></div>
+          <h4>Aparência</h4>
+          <p>Temas escuro, meia-noite e claro, densidade, escala da interface, tamanho da fonte e animações.</p>
+        </article>
+        <article class="tile reveal">
+          <div class="ico"><svg class="ico-line" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4.5" y="10.5" width="15" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/><path d="M12 14.5v2"/></svg></div>
+          <h4>Seus dados</h4>
+          <p>Baixe o que o PAPO guarda sobre você ou exclua a conta quando quiser. Veja a <a data-app="/privacidade" href="https://papo-api-u1wu.onrender.com/privacidade">Política de Privacidade</a>.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section id="como-funciona" aria-labelledby="como-t">
+    <div class="wrap">
+      <div class="sec-head center reveal">
+        <span class="kicker">Como funciona</span>
+        <h2 id="como-t">Em poucos minutos, <span class="grad">você está conversando.</span></h2>
+      </div>
+      <ol class="steps reveal stagger">
+        <li class="step"><span class="step-n" aria-hidden="true">01</span><h3>Crie sua conta</h3><p>Escolha um nome de usuário e uma senha. Se quiser, cadastre um e-mail para poder recuperar a senha depois.</p></li>
+        <li class="step"><span class="step-n" aria-hidden="true">02</span><h3>Entre ou crie um servidor</h3><p>Use um link de convite para entrar em uma comunidade, ou crie a sua em dois cliques.</p></li>
+        <li class="step"><span class="step-n" aria-hidden="true">03</span><h3>Converse do jeito que preferir</h3><p>Texto, voz, vídeo ou tela. No navegador ou no app para Windows: é a mesma conta e as mesmas conversas.</p></li>
       </ol>
     </div>
   </section>
 
-  <section id="telas">
+  <section id="telas" aria-labelledby="telas-t">
     <div class="wrap">
-      <h2>Veja o PAPO por dentro</h2>
-      <p class="sub">Capturas reais do aplicativo (contas e mensagens de demonstração).</p>
-      <div class="shots">
-        <figure><div class="shot"><img src="img/amigos.png" width="1280" height="800" loading="lazy" alt="Tela inicial do PAPO com a lista de amigos online e as abas Online, Todos, Pendentes e Bloqueados."></div><figcaption>Amigos: veja quem está online e converse com um clique.</figcaption></figure>
-        <figure><div class="shot"><img src="img/entrar.png" width="1280" height="800" loading="lazy" alt="Tela de entrada do PAPO."></div><figcaption>Entrada simples e rápida: nome de usuário e senha.</figcaption></figure>
+      <div class="sec-head reveal">
+        <span class="kicker">Por dentro</span>
+        <h2 id="telas-t">Veja o PAPO por dentro</h2>
+        <p class="sub">Capturas reais do aplicativo, feitas com contas e mensagens de demonstração. Toque em uma imagem para ampliar.</p>
+      </div>
+      <ul class="gallery stagger">
+        <li class="shot reveal"><a class="zoom" href="img/app/conversas-1600.webp" data-gallery="telas" data-w="1600" data-h="1000" data-caption="Conversas: canal de texto com respostas, reações e menções."><img src="img/app/conversas-960.webp" width="960" height="600" loading="lazy" decoding="async" alt="Canal de texto do PAPO com mensagens, reações e a lista de membros."></a><p><strong>Conversas</strong> Canais, respostas e reações</p></li>
+        <li class="shot reveal"><a class="zoom" href="img/app/chamada-1600.webp" data-gallery="telas" data-w="1600" data-h="1000" data-caption="Chamada: sala de voz com três pessoas, câmeras desligadas."><img src="img/app/chamada-960.webp" width="960" height="600" loading="lazy" decoding="async" alt="Sala de voz do PAPO com três pessoas e os controles da chamada."></a><p><strong>Chamada</strong> Sala de voz do servidor</p></li>
+        <li class="shot reveal"><a class="zoom" href="img/app/amigos-1600.webp" data-gallery="telas" data-w="1600" data-h="1000" data-caption="Amigos: quem está online e quem está ativo agora."><img src="img/app/amigos-960.webp" width="960" height="600" loading="lazy" decoding="async" alt="Lista de amigos do PAPO com a seção Ativo agora."></a><p><strong>Amigos</strong> Quem está online e o que está fazendo</p></li>
+        <li class="shot reveal"><a class="zoom" href="img/app/molduras-1600.webp" data-gallery="telas" data-w="1600" data-h="1000" data-caption="Molduras: 3 grátis e 5 exclusivas do Papo Plus, com prévia do cartão."><img src="img/app/molduras-960.webp" width="960" height="600" loading="lazy" decoding="async" alt="Escolha de molduras animadas nas configurações de perfil do PAPO."></a><p><strong>Molduras</strong> Animadas, com prévia ao vivo</p></li>
+        <li class="shot reveal"><a class="zoom" href="img/app/atividade-1600.webp" data-gallery="telas" data-w="1600" data-h="1000" data-caption="Atividades: o que os outros veem agora e as opções de privacidade."><img src="img/app/atividade-960.webp" width="960" height="600" loading="lazy" decoding="async" alt="Configurações de Atividades do PAPO, com a atividade atual e a opção Mostrar minha atividade."></a><p><strong>Atividades</strong> Você decide o que mostrar</p></li>
+        <li class="shot reveal"><a class="zoom" href="img/app/plus-1600.webp" data-gallery="telas" data-w="1600" data-h="1000" data-caption="Papo Plus: benefícios e limites da conta."><img src="img/app/plus-960.webp" width="960" height="600" loading="lazy" decoding="async" alt="Página Papo Plus com a lista de benefícios."></a><p><strong>Papo Plus</strong> Benefícios da conta</p></li>
+        <li class="shot tall reveal"><a class="zoom" href="img/app/celular-780.webp" data-gallery="telas" data-w="780" data-h="1688" data-caption="No celular: o PAPO pelo navegador, com a interface adaptada à tela pequena."><img src="img/app/celular-420.webp" srcset="img/app/celular-420.webp 420w, img/app/celular-780.webp 780w" sizes="(max-width: 1040px) 260px, 22vw" width="420" height="909" loading="lazy" decoding="async" alt="O PAPO aberto no navegador de um celular, no canal #geral."></a><p><strong>No celular</strong> Pelo navegador, com a mesma conta</p></li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="baixar" class="dc" aria-labelledby="baixar-t">
+    <div class="wrap">
+      <div class="sec-head center dc-head reveal">
+        <span class="kicker">Central de downloads</span>
+        <h2 id="baixar-t">Escolha como usar o <span class="grad">PAPO.</span></h2>
+        <p class="sub">Baixe o aplicativo para Windows, instale no celular pelo navegador ou entre direto pela página. A conta é a mesma em todos: seus amigos, conversas e servidores vão junto.</p>
+      </div>
+
+      <nav class="dc-nav stagger" aria-label="Plataformas">
+        <a class="reveal" href="#windows"><svg class="ico-line" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg><span>Windows <small class="st">Disponível</small></span></a>
+        <a class="reveal" href="#navegador"><svg class="ico-line" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M6.5 6.5h.01M9.5 6.5h.01"/></svg><span>Navegador <small class="st">Disponível</small></span></a>
+        <a class="reveal" href="#android"><svg class="ico-line" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg><span>Android <small class="st">Pelo navegador</small></span></a>
+        <a class="reveal" href="#iphone"><svg class="ico-line" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M10.5 5h3"/></svg><span>iPhone <small class="st">Pelo Safari</small></span></a>
+      </nav>
+
+      <p class="dc-hint" data-mobile-hint hidden><svg class="ico-line" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg><span>Você está num celular, e o aplicativo para Windows não abre aqui. <a href="#celular">Instale o PAPO no celular</a> ou <a data-app="/entrar" href="https://papo-api-u1wu.onrender.com/entrar">entre pelo navegador</a> com a sua conta.</span></p>
+
+      <!-- Windows: versão, tamanhos e SHA-256 vêm da GitHub Releases API (js/site.js).
+           Sem JavaScript ou se a consulta falhar, os botões levam à página oficial de versões. -->
+      <div class="dc-win reveal" id="windows" data-download>
+        <div class="dc-win-head">
+          <span class="dc-ico lg"><svg class="ico-line" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></span>
+          <div class="dc-win-title">
+            <h3 id="win-t">PAPO para Windows <span class="ver" data-ver hidden></span></h3>
+            <p class="note" data-meta>Windows 10 ou 11, 64 bits</p>
+          </div>
+          <span class="dc-status">Disponível</span>
+        </div>
+        <p class="dc-state js-only" data-state role="status">Verificando a versão mais recente…</p>
+        <div class="dc-opts">
+          <article class="dc-opt rec" data-file="setup" aria-labelledby="opt-setup">
+            <div class="dc-opt-top">
+              <span class="dc-ico"><svg class="ico-line" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3v11M7.5 9.5L12 14l4.5-4.5"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg></span>
+              <span class="dc-badge">Recomendado</span>
+            </div>
+            <h4 id="opt-setup">Instalador</h4>
+            <p>Para quem deseja instalar o PAPO normalmente no Windows.</p>
+            <ul class="ticks">
+              <li>Você escolhe a pasta de instalação.</li>
+              <li>Cria atalhos na área de trabalho e no menu Iniciar.</li>
+              <li>Para remover, é só desinstalar pelas configurações do Windows.</li>
+            </ul>
+            <div class="dc-get">
+              <a class="btn" data-dl href="https://github.com/Kaka957/papo/releases/latest"><svg class="ico-line" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 20h14"/></svg>Baixar o instalador</a>
+              <p class="dc-file" data-info>Arquivo <span class="fname">Papo-Setup</span> na página oficial de versões</p>
+              <div data-hash></div>
+            </div>
+          </article>
+          <article class="dc-opt" data-file="portable" aria-labelledby="opt-portable">
+            <div class="dc-opt-top">
+              <span class="dc-ico"><svg class="ico-line" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M10.5 11.5l4 2.5-4 2.5z"/></svg></span>
+            </div>
+            <h4 id="opt-portable">Versão portátil</h4>
+            <p>Para quem prefere executar o aplicativo sem uma instalação convencional.</p>
+            <ul class="ticks">
+              <li>Um único arquivo .exe: é só abrir.</li>
+              <li>Não cria atalhos nem entra no menu Iniciar.</li>
+              <li>Pode demorar alguns segundos a mais para abrir.</li>
+            </ul>
+            <div class="dc-get">
+              <a class="btn secondary" data-dl href="https://github.com/Kaka957/papo/releases/latest"><svg class="ico-line" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 20h14"/></svg>Baixar a versão portátil</a>
+              <p class="dc-file" data-info>Arquivo <span class="fname">Papo-portatil</span> na página oficial de versões</p>
+              <div data-hash></div>
+            </div>
+          </article>
+        </div>
+        <p class="dc-foot">Os arquivos vêm da <a href="https://github.com/Kaka957/papo/releases/latest">página oficial de versões do PAPO no GitHub</a>, onde também ficam as versões anteriores.</p>
+      </div>
+
+      <div class="dc-web reveal" id="navegador">
+        <div class="dc-web-text">
+          <div class="dc-card-top">
+            <span class="dc-ico"><svg class="ico-line" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M6.5 6.5h.01M9.5 6.5h.01"/></svg></span>
+            <span class="dc-status">Disponível</span>
+          </div>
+          <h3>Use pelo navegador</h3>
+          <p>Sem baixar nada. Entre com a sua conta no computador ou no celular e o PAPO abre direto na página.</p>
+          <ul class="ticks">
+            <li>A mesma conta do aplicativo para Windows.</li>
+            <li>No celular, a interface se adapta à tela pequena.</li>
+            <li>Endereço oficial: <code class="addr" data-app-host>papo-api-u1wu.onrender.com</code></li>
+          </ul>
+          <div class="actions">
+            <a class="btn" data-app="/entrar" href="https://papo-api-u1wu.onrender.com/entrar">Entrar pelo navegador<svg class="arrow" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+            <a class="btn secondary" data-app="/cadastro" href="https://papo-api-u1wu.onrender.com/cadastro">Criar conta</a>
+          </div>
+          <p class="note">Usar pelo navegador não instala nenhum aplicativo no aparelho.</p>
+        </div>
+        <figure class="dc-web-media">
+          <div class="dc-frame">
+            <div class="dc-frame-bar" aria-hidden="true"><i></i><i></i><i></i><span class="dc-addr" data-app-host>papo-api-u1wu.onrender.com</span></div>
+            <img src="img/app/conversas-960.webp" srcset="img/app/conversas-960.webp 960w, img/app/conversas-1600.webp 1600w" sizes="(max-width: 1040px) 92vw, 600px" width="960" height="600" loading="lazy" decoding="async" alt="O PAPO aberto no navegador do computador, num canal de texto com mensagens e reações.">
+          </div>
+          <div class="dc-phone">
+            <img src="img/app/celular-420.webp" srcset="img/app/celular-420.webp 420w, img/app/celular-780.webp 780w" sizes="(max-width: 1040px) 28vw, 180px" width="420" height="909" loading="lazy" decoding="async" alt="O PAPO aberto no navegador de um celular, no canal #geral.">
+          </div>
+        </figure>
+      </div>
+
+      <!-- Celular: o PAPO é instalado pelo navegador (PWA), sem loja. Os botões levam à página /instalar do APP
+           (o mesmo endereço dos links "Entrar"), porque só no endereço do app o navegador oferece a instalação. -->
+      <div class="dc-mobile stagger" id="celular">
+        <article class="dc-app reveal" id="android" aria-labelledby="android-t">
+          <div class="dc-card-top">
+            <span class="dc-ico"><svg class="ico-line" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg></span>
+            <span class="dc-status">Disponível</span>
+          </div>
+          <h3 id="android-t">Android</h3>
+          <p>Instale o PAPO pelo navegador, sem a Play Store. Ele ganha um ícone na tela inicial e abre em janela própria, com a mesma conta.</p>
+          <ol class="dc-mini-steps">
+            <li><span class="n" aria-hidden="true">1</span><span>Abra a página de instalação no <strong>Chrome</strong>.</span></li>
+            <li><span class="n" aria-hidden="true">2</span><span>Toque em <strong>Instalar o PAPO</strong>. Se o botão não aparecer, use o menu <span class="glyph" role="img" aria-label="três pontinhos"><svg viewBox="0 0 24 24" focusable="false"><circle cx="12" cy="5.5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="18.5" r="1.6"/></svg></span> do Chrome e escolha <strong>Instalar app</strong>.</span></li>
+            <li><span class="n" aria-hidden="true">3</span><span>Confirme. O ícone do PAPO aparece na tela inicial.</span></li>
+          </ol>
+          <div class="dc-app-get">
+            <a class="btn" data-app="/instalar?aparelho=android" href="https://papo-api-u1wu.onrender.com/instalar?aparelho=android">Instalar no Android<svg class="arrow" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+            <p class="note">Outros navegadores para Android podem ter a opção “Instalar” ou “Adicionar à tela inicial” no menu. Se não encontrar, use o Chrome.</p>
+          </div>
+        </article>
+        <article class="dc-app reveal" id="iphone" aria-labelledby="iphone-t">
+          <div class="dc-card-top">
+            <span class="dc-ico"><svg class="ico-line" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M10.5 5h3"/></svg></span>
+            <span class="dc-status">Disponível</span>
+          </div>
+          <h3 id="iphone-t">iPhone e iPad</h3>
+          <p>Adicione o PAPO à Tela de Início pelo Safari, sem a App Store. Ele abre em tela cheia, como um aplicativo.</p>
+          <div class="warn dc-ios-warn" data-ios-other hidden><strong>Abra este site no Safari.</strong> Você está em outro navegador ou no navegador de dentro de um aplicativo, e nele o caminho para instalar é diferente ou não existe. Copie o endereço da página e cole no Safari.</div>
+          <ol class="dc-mini-steps">
+            <li><span class="n" aria-hidden="true">1</span><span>Abra a página de instalação no <strong>Safari</strong>.</span></li>
+            <li><span class="n" aria-hidden="true">2</span><span>Toque em <strong>Compartilhar</strong> <span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M12 3v11M8 7l4-4 4 4"/><path d="M8.5 10H6.5a1.5 1.5 0 0 0-1.5 1.5v8A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5v-8A1.5 1.5 0 0 0 17.5 10h-2"/></svg></span>. Se ele não aparecer, toque antes em <span class="glyph" role="img" aria-label="três pontinhos"><svg viewBox="0 0 24 24" focusable="false"><circle cx="5.5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="18.5" cy="12" r="1.6"/></svg></span>.</span></li>
+            <li><span class="n" aria-hidden="true">3</span><span>Toque em <strong>Adicionar à Tela de Início</strong> e depois em <strong>Adicionar</strong>.</span></li>
+          </ol>
+          <div class="dc-app-get">
+            <a class="btn" data-app="/instalar?aparelho=iphone" href="https://papo-api-u1wu.onrender.com/instalar?aparelho=iphone">Abrir no Safari do iPhone<svg class="arrow" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+            <p class="note">Os passos são os do Safari. Em outros navegadores do iPhone, o caminho pode ser diferente ou não existir.</p>
+          </div>
+        </article>
+      </div>
+      <div class="dc-mobile-foot reveal">
+        <div class="dc-preview"><img src="img/app-icon.png" width="48" height="48" alt="Ícone do PAPO"><span>PAPO</span></div>
+        <p>É assim que o PAPO aparece na tela inicial. Instale somente pelo endereço oficial do app: <code class="addr" data-app-host>papo-api-u1wu.onrender.com</code>. O PAPO não está na Play Store nem na App Store: um “PAPO” nas lojas não é oficial.</p>
+      </div>
+
+      <div class="dc-info">
+        <div class="dc-trust reveal" id="verificar">
+          <h3>Baixe com segurança</h3>
+          <ol class="dc-steps">
+            <li>
+              <span class="n" aria-hidden="true">1</span>
+              <div>
+                <h4>Use só os endereços oficiais</h4>
+                <p>Baixe por esta página ou pela <a href="https://github.com/Kaka957/papo/releases/latest">página de versões do PAPO no GitHub</a>. Os arquivos são os mesmos.</p>
+              </div>
+            </li>
+            <li>
+              <span class="n" aria-hidden="true">2</span>
+              <div>
+                <h4>Anote o código SHA-256</h4>
+                <p>Ele aparece embaixo de cada botão de download. O GitHub calcula esse código quando o arquivo é publicado.</p>
+              </div>
+            </li>
+            <li>
+              <span class="n" aria-hidden="true">3</span>
+              <div>
+                <h4>Compare com o arquivo baixado</h4>
+                <p>Abra o PowerShell (procure por “PowerShell” no menu Iniciar) e rode o comando do arquivo que você baixou. Se ele não estiver na pasta Downloads, troque o caminho.</p>
+                <div class="dc-cmds" data-cmds>
+                  <code class="cmd">Get-FileHash "$env:USERPROFILE\Downloads\Papo-Setup-*.exe" -Algorithm SHA256</code>
+                </div>
+                <p>O código mostrado precisa ser igual ao desta página. Maiúsculas e minúsculas não fazem diferença.</p>
+              </div>
+            </li>
+          </ol>
+          <div class="warn"><strong>Aviso do Windows:</strong> o instalador ainda não tem assinatura digital de um fabricante registrado, então o Windows SmartScreen pode mostrar “O Windows protegeu o computador”. Baixe somente pelos endereços oficiais e confira o SHA-256 antes de abrir.</div>
+        </div>
+
+        <div class="dc-faq reveal">
+          <h3>Instalação e atualizações</h3>
+          <details><summary>Qual arquivo eu baixo?</summary><p>Na dúvida, o instalador: ele coloca o PAPO no menu Iniciar como qualquer programa. A versão portátil é para quem prefere não instalar nada e só abrir o arquivo quando for usar.</p></details>
+          <details><summary>Como atualizo o aplicativo?</summary><p>Por enquanto, o aplicativo não se atualiza sozinho. Quando sair uma versão nova, ela aparece nesta página: baixe o instalador e execute. Na versão portátil, baixe o arquivo novo e use-o no lugar do antigo. Suas conversas, amigos e servidores ficam na sua conta, então atualizar não apaga nada.</p></details>
+          <details><summary>Como sei qual é a versão mais recente?</summary><p>Esta página consulta a página oficial de versões no GitHub e mostra o número ao lado de “PAPO para Windows”. A lista com todas as versões fica no <a href="https://github.com/Kaka957/papo/releases">GitHub do PAPO</a>.</p></details>
+          <details><summary>O Windows disse que protegeu o computador. E agora?</summary><p>Esse aviso aparece porque o instalador ainda não tem assinatura digital. Se você baixou por um endereço oficial e o SHA-256 confere, clique em “Mais informações” e depois em “Executar assim mesmo”.</p></details>
+          <details><summary>Como instalo no celular?</summary><p>No Android, pelo navegador: abra a página de instalação no Chrome e toque em “Instalar o PAPO” (ou, no menu de três pontinhos do Chrome, em “Instalar app”). No iPhone, pelo Safari: Compartilhar e depois “Adicionar à Tela de Início”. Não precisa de loja de aplicativos.</p></details>
+          <details><summary>O PAPO no celular se atualiza sozinho?</summary><p>Sim. O PAPO instalado no celular sempre abre a versão mais recente. Se uma versão nova sair enquanto ele estiver aberto, aparece um aviso com o botão “Atualizar”.</p></details>
+          <details><summary>Tem versão para Mac ou Linux?</summary><p>Não. Nesses sistemas, use o PAPO pelo navegador, com a mesma conta.</p></details>
+          <details><summary>Como desinstalo?</summary><p>Se usou o instalador, abra as Configurações do Windows, vá em Aplicativos, procure “Papo” e escolha Desinstalar. Na versão portátil, basta apagar o arquivo.</p></details>
+        </div>
       </div>
     </div>
   </section>
 
-  <section class="alt" id="baixar">
-    <div class="wrap dl">
-      <div>
-        <h2>Baixe o PAPO para Windows</h2>
-        <p class="sub">O aplicativo abre o mesmo PAPO que você usa no navegador: sua conta, seus amigos e seus servidores já estão lá. Prefere não instalar nada? <a data-app="/entrar" href="https://papo-api-u1wu.onrender.com/entrar">Entre pelo navegador</a>.</p>
-        <div class="warn"><strong>Aviso do Windows:</strong> este instalador ainda não tem assinatura digital de um fabricante registrado, então o Windows SmartScreen pode mostrar "O Windows protegeu o computador". Baixe somente deste site ou da página oficial de versões no GitHub e, se quiser ter certeza, compare o código SHA-256 exibido junto ao download com o do arquivo baixado.</div>
+  <section id="faq" aria-labelledby="faq-t">
+    <div class="wrap faq">
+      <div class="sec-head reveal">
+        <span class="kicker">Perguntas</span>
+        <h2 id="faq-t">Perguntas frequentes</h2>
+        <p class="sub">Não achou o que procurava? Veja a página de <a href="suporte.html">suporte</a>.</p>
       </div>
-      <div class="dl-box" data-download aria-live="polite">
-        <h3>PAPO para Windows</h3>
-        <p class="note js-only">Verificando a versão mais recente…</p>
-        <noscript>
-          <p class="note">Para ver a versão mais recente aqui, ative o JavaScript. Você também pode baixar direto da página oficial de versões:</p>
-          <p><a class="btn" href="https://github.com/Kaka957/papo/releases/latest">Ver versões no GitHub</a></p>
-        </noscript>
+      <div class="faq-list stagger">
+        <details class="reveal"><summary>O PAPO é gratuito?</summary><p>Sim, o uso é gratuito. O "Papo Plus" é um conjunto de benefícios ligado à conta, concedido pela administração; não há cobrança dentro do aplicativo.</p></details>
+        <details class="reveal"><summary>Preciso instalar alguma coisa?</summary><p>Não. O PAPO funciona no navegador. O aplicativo para Windows é opcional e usa a mesma conta.</p></details>
+        <details class="reveal"><summary>As mensagens têm criptografia de ponta a ponta?</summary><p>Não. As conexões usam HTTPS, mas as mensagens e os arquivos ficam armazenados no servidor, e quem administra o serviço tem meios técnicos de acessá-los. Nas chamadas, a mídia vai direto entre os participantes (ou por um servidor de retransmissão quando a rede exige), e por isso os participantes podem ver o endereço IP uns dos outros. Os detalhes estão na Política de Privacidade.</p></details>
+        <details class="reveal"><summary>Esqueci minha senha. E agora?</summary><p>Na tela de entrada, use "Esqueceu a senha?" e informe o e-mail da conta. Isso só funciona se você cadastrou e confirmou um e-mail antes. Sem e-mail confirmado, é preciso falar com o suporte.</p></details>
+        <details class="reveal"><summary>Como apago minha conta e meus dados?</summary><p>Em Configurações, na área da conta, você pode baixar seus dados e excluir a conta. A exclusão remove seus dados pessoais, respeitando os prazos legais de guarda dos registros de acesso descritos na Política de Privacidade.</p></details>
+        <details class="reveal"><summary>Qual é a idade mínima?</summary><p>18 anos. O PAPO não é destinado a menores de idade.</p></details>
+        <details class="reveal"><summary>Existe aplicativo para celular?</summary><p>Sim, sem loja de aplicativos. No Android, o PAPO é instalado pelo navegador (Chrome); no iPhone e no iPad, pelo Safari, com Compartilhar e “Adicionar à Tela de Início”. Ele ganha ícone na tela inicial e usa a mesma conta. Os passos estão na <a href="#celular">seção de downloads</a>. O PAPO não está na Play Store nem na App Store.</p></details>
       </div>
     </div>
   </section>
 
-  <section id="faq">
+  <section class="cta-sec" aria-labelledby="cta-t">
     <div class="wrap">
-      <h2>Perguntas frequentes</h2>
-      <p class="sub">Não achou o que procurava? Veja a página de <a href="suporte.html">suporte</a>.</p>
-      <details><summary>O PAPO é gratuito?</summary><p>Sim, o uso é gratuito. O "Papo Plus" é um conjunto de benefícios ligado à conta, concedido pela administração; não há cobrança dentro do aplicativo.</p></details>
-      <details><summary>Preciso instalar alguma coisa?</summary><p>Não. O PAPO funciona no navegador. O aplicativo para Windows é opcional e usa a mesma conta.</p></details>
-      <details><summary>As mensagens têm criptografia de ponta a ponta?</summary><p>Não. As conexões usam HTTPS, mas as mensagens e os arquivos ficam armazenados no servidor, e quem administra o serviço tem meios técnicos de acessá-los. Nas chamadas, a mídia vai direto entre os participantes (ou por um servidor de retransmissão quando a rede exige), e por isso os participantes podem ver o endereço IP uns dos outros. Os detalhes estão na Política de Privacidade.</p></details>
-      <details><summary>Esqueci minha senha. E agora?</summary><p>Na tela de entrada, use "Esqueceu a senha?" e informe o e-mail da conta. Isso só funciona se você cadastrou e confirmou um e-mail antes. Sem e-mail confirmado, é preciso falar com o suporte.</p></details>
-      <details><summary>Como apago minha conta e meus dados?</summary><p>Em Configurações, na área da conta, você pode baixar seus dados e excluir a conta. A exclusão remove seus dados pessoais, respeitando os prazos legais de guarda dos registros de acesso descritos na Política de Privacidade.</p></details>
-      <details><summary>Qual é a idade mínima?</summary><p>18 anos. O PAPO não é destinado a menores de idade.</p></details>
-      <details><summary>Existe aplicativo para celular?</summary><p>Ainda não existe aplicativo do PAPO para Android ou iPhone, nem nas lojas, nem como arquivo para instalar. No celular, você pode usar o PAPO pelo navegador, com a mesma conta: a interface se adapta a telas pequenas. Quando houver uma versão para celular, ela vai aparecer na seção de downloads deste site.</p></details>
+      <div class="cta-band reveal">
+        <span class="grid-lines" aria-hidden="true"></span>
+        <h2 id="cta-t">Chame a sua turma para o <span class="grad">PAPO.</span></h2>
+        <p class="sub">Gratuito, no navegador ou no Windows, com a mesma conta.</p>
+        <div class="actions">
+          <a class="btn btn-lg" href="#baixar">Baixar para Windows<svg class="arrow" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+          <a class="btn secondary btn-lg" data-app="/cadastro" href="https://papo-api-u1wu.onrender.com/cadastro">Criar conta no navegador</a>
+        </div>
+      </div>
     </div>
   </section>
 </main>
 
 <footer>
-  <div class="wrap">
-    <div><strong>PAPO</strong><br>© <span id="year">2026</span> PAPO. Todos os direitos reservados.</div>
-    <nav aria-label="Rodapé">
+  <div class="wrap foot">
+    <div class="foot-brand">
+      <a class="brand" href="./"><img src="img/logo.svg" alt="" width="32" height="32">PAPO</a>
+      <p>A conexão começa aqui. Texto, voz e vídeo para a sua comunidade, no navegador e no Windows.</p>
+    </div>
+    <nav aria-label="Site">
+      <p class="foot-title">Site</p>
+      <a href="#recursos">Recursos</a>
+      <a href="#como-funciona">Como funciona</a>
+      <a href="#baixar">Baixar</a>
+      <a href="#faq">Perguntas</a>
+    </nav>
+    <nav aria-label="Ajuda e termos">
+      <p class="foot-title">Ajuda e termos</p>
       <a href="suporte.html">Suporte</a>
       <a data-app="/termos" href="https://papo-api-u1wu.onrender.com/termos">Termos de Uso</a>
       <a data-app="/privacidade" href="https://papo-api-u1wu.onrender.com/privacidade">Política de Privacidade</a>
     </nav>
+  </div>
+  <div class="wrap foot-bottom">
+    <span>© <span id="year">2026</span> PAPO. Todos os direitos reservados.</span>
+    <span>Gratuito · Para maiores de 18 anos</span>
   </div>
 </footer>
 </body>

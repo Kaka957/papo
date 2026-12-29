@@ -1,0 +1,31 @@
+/* Tela "Sem conexão" do PAPO no navegador e no app instalado (PWA). Usa só os tokens do aplicativo (tokens.css).
+   Fica guardada pelo service worker; o app do Windows tem a dele em desktop/pages/offline.html. */
+* { box-sizing: border-box; }
+html { min-height: 100%; }
+body {
+  margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center;
+  padding: calc(var(--space-6) + var(--safe-top)) var(--space-4) calc(var(--space-6) + var(--safe-bottom));
+  background:
+    radial-gradient(900px 520px at 12% -10%, var(--brand-glow-1), transparent 62%),
+    radial-gradient(800px 520px at 100% 110%, var(--brand-glow-2), transparent 60%),
+    var(--bg-0);
+  color: var(--text); font: var(--fw-regular) var(--fs)/var(--lh-text) var(--font);
+  -webkit-font-smoothing: antialiased;
+}
+.card { width: min(440px, 100%); background: var(--surface-sheen), var(--bg-elev); border-radius: var(--radius-xl); padding: var(--space-8) var(--space-6); text-align: center; box-shadow: var(--shadow-3); }
+h1 { margin: var(--space-3) 0 var(--space-1-5); font: var(--type-title); letter-spacing: var(--ls-snug); color: var(--text-strong); }
+p { margin: 0 0 var(--space-2); }
+.muted { color: var(--muted); }
+.small { font-size: var(--fs-sm); }
+.row { display: flex; justify-content: center; margin-top: var(--space-4); }
+button {
+  min-height: var(--control-h-lg); padding: 0 var(--space-5); border: 0; border-radius: var(--radius); cursor: pointer;
+  font: var(--type-button); background: var(--accent); color: var(--on-accent); box-shadow: var(--btn-sheen);
+  transition: background-color var(--t-fast) var(--ease);
+}
+button:hover { background: var(--accent-hover); }
+button:active { background: var(--accent-active); }
+button:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: var(--focus-offset); }
+button[aria-busy="true"] { opacity: var(--disabled-opacity); cursor: progress; }
+[data-state]:empty { display: none; }
+@media (max-width: 400px) { .card { padding: var(--space-6) var(--space-4); } }

@@ -35,6 +35,28 @@ function resolveStorage() {
 let storageNotice = '';
 export const getStorageNotice = () => storageNotice;
 
+/**
+ * Planos do Papo Plus pago (Etapa 8): "id:dias:centavos[:recorrente]", separados por vírgula.
+ * Ex.: PLUS_PLANS=mensal:30:1490,anual:365:14900. Plano malformado é ignorado e avisado no início do servidor.
+ * O preço precisa ser o MESMO cadastrado no provedor: um pagamento só vale se o provedor confirmar esse valor.
+ */
+const planNotices = [];
+export const getPlanNotices = () => planNotices.slice();
+function parsePlans(v) {
+  const out = [];
+  for (const raw of list(v)) {
+    const [id, days, cents, mode, extra] = raw.split(':').map((s) => s.trim());
+    const d = Number(days);
+    const c = Number(cents);
+    const ok = /^[a-z0-9-]{2,20}$/.test(id || '') && Number.isInteger(d) && d >= 1 && d <= 3660
+      && Number.isInteger(c) && c >= 100 && c <= 10_000_000 && (!mode || mode === 'recorrente') && extra === undefined
+      && !out.some((p) => p.id === id);
+    if (!ok) { planNotices.push(`plano do Papo Plus ignorado (use id:dias:centavos[:recorrente]): "${raw}"`); continue; }
+    out.push({ id, days: d, priceCents: c, currency: 'BRL', recurring: mode === 'recorrente' });
+  }
+  return out;
+}
+
 /** Lista de STUN: padrão público quando nada foi configurado; "none" desliga. */
 function stunList(v) {
   if (String(v || '').trim().toLowerCase() === 'none') return [];
@@ -45,6 +67,8 @@ function stunList(v) {
 export const config = {
   root: ROOT,
   publicDir: path.join(ROOT, 'public'),
+  // Versão dos arquivos do app no aviso "versão nova disponível" (PWA). Vazio = resumo do conteúdo de public/ (o normal).
+  buildId: String(env.PAPO_BUILD_ID || '').trim().replace(/[^A-Za-z0-9._-]/g, '').slice(0, 64),
   production: env.NODE_ENV === 'production',
   port: int(env.PORT, 3000),
   // 127.0.0.1 = só este computador. Atrás do nginx/Caddy deixe assim.
@@ -99,6 +123,12 @@ export const config = {
   maxVoicePerRoom: int(env.MAX_VOICE_PER_ROOM, 6),
   registerPerHour: int(env.REGISTER_LIMIT_PER_HOUR, 10),
 
+  // ---- Papo Plus pago (Etapa 8) ----
+  // Desligado por padrão. Só liga com um provedor implementado (server/billing.js) E as credenciais dele no ambiente.
+  // Sem isso, o Plus continua concedido só pela equipe e o app não mostra botão de assinar.
+  billingProvider: (env.BILLING_PROVIDER || '').trim().toLowerCase(),
+  plusPlans: parsePlans(env.PLUS_PLANS),
+
   // STUN descobre o endereço público de cada pessoa (sem ele, chamadas só funcionam na mesma rede). Nenhum áudio
   // ou vídeo passa pelo STUN. Sem STUN_URLS usamos servidores STUN públicos; STUN_URLS=none desliga.
   stunUrls: stunList(env.STUN_URLS),
@@ -129,6 +159,9 @@ export const config = {
   // ---- Notificações push (celular, Mac, navegador fechado) ----
   // Deixe vazio: o Papo gera as chaves sozinho e guarda em DATA_DIR/vapid.json. (npx web-push generate-vapid-keys gera um par.)
   vapid: { publicKey: env.VAPID_PUBLIC_KEY || '', privateKey: env.VAPID_PRIVATE_KEY || '', subject: env.VAPID_SUBJECT || '' },
+  // Serviços de push que podem receber notificações (veja server/push.js). Vazio = os dos navegadores (Google,
+  // Mozilla, Microsoft e Apple). Só para testes ou um serviço próprio: nomes separados por vírgula.
+  pushHosts: list(env.PUSH_ALLOWED_HOSTS).map((h) => h.toLowerCase()),
 
   // Marco Civil da Internet, art. 15: registros de acesso por 6 meses.
   accessLogDays: int(env.ACCESS_LOG_DAYS, 183),

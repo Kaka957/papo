@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Sem conexão — PAPO</title>
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#0b0e14">
+  <link rel="icon" href="/img/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/tokens.css">
+  <link rel="stylesheet" href="/css/offline.css">
+  <script src="/js/offline.js" defer></script>
+</head>
+<body>
+  <!-- Guardada pelo service worker (sw.js) e mostrada quando a internet cai. Não tem nem pode ter dado de ninguém. -->
+  <main class="card" aria-labelledby="t">
+    <img src="/img/logo.svg" alt="" width="56" height="56">
+    <h1 id="t">Sem conexão com a internet</h1>
+    <p class="muted">O PAPO precisa de internet para mostrar suas conversas. Nada foi perdido: assim que a conexão voltar, esta tela recarrega sozinha.</p>
+    <p class="muted small" data-state role="status" aria-live="polite"></p>
+    <div class="row">
+      <button type="button" data-retry>Tentar de novo</button>
+    </div>
+  </main>
+</body>
+</html>

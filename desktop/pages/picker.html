@@ -2,9 +2,10 @@
 <html lang="pt-BR">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Compartilhar tela — Papo</title>
+  <link rel="stylesheet" href="css/tokens.css">
   <link rel="stylesheet" href="picker.css">
 </head>
 <body>
@@ -20,7 +21,17 @@
   </header>
   <main id="grid" class="pk-grid" role="listbox" aria-label="Telas e janelas disponíveis" tabindex="-1"></main>
   <footer class="pk-foot">
-    <p class="muted small" id="hint">Dica: dê dois cliques para compartilhar na hora. Para parar, use o botão de tela na chamada.</p>
+    <div class="pk-foot-text">
+      <label class="pk-audio" id="audio-row" hidden>
+        <input type="checkbox" id="audio" role="switch">
+        <span class="pk-switch" aria-hidden="true"></span>
+        <span class="pk-audio-text">
+          <strong>Incluir o som do computador</strong>
+          <span class="muted small" id="audio-note">Jogos, vídeos e músicas. As vozes da chamada não são enviadas de volta.</span>
+        </span>
+      </label>
+      <p class="muted small" id="hint">Dica: dê dois cliques para compartilhar na hora. Para parar, use o botão de tela na chamada.</p>
+    </div>
     <div class="pk-actions">
       <button id="cancel" class="secondary" type="button">Cancelar</button>
       <button id="share" type="button" disabled>Compartilhar</button>
