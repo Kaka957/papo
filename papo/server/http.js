@@ -138,6 +138,8 @@ export function checkSameOrigin(req) {
 const PARAM_RE = {
   code: '([A-Za-z0-9]{4,32})',
   file: '([a-f0-9]{32})',
+  sid: '([A-Za-z0-9_-]{16,64})', // identificador público de uma sessão (sessions.public_id)
+  provider: '([a-z0-9-]{2,32})', // nome do provedor de pagamento no endereço do webhook
 };
 export class Router {
   constructor() { this.routes = []; }
@@ -218,4 +220,7 @@ export const limiters = {
   userSearch: new RateLimiter(30, 60_000),
   activity: new RateLimiter(40, 60_000), // atividade (Rich Presence): troca de música/jogo, com folga
   admin: new RateLimiter(120, 15 * 60_000), // alterações feitas pelo painel de administração
+  clientError: new RateLimiter(20, 10 * 60_000), // relatos de erro inesperado vindos do app (só diagnóstico)
+  billing: new RateLimiter(10, 15 * 60_000), // abrir pagamento / cancelar assinatura (por conta)
+  webhook: new RateLimiter(600, 60_000), // avisos do provedor de pagamento (por provedor)
 };

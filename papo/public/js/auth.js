@@ -15,7 +15,8 @@ export function getFeatures() {
 }
 
 let downloadP = null;
-function getDownload() {
+/** Último instalador do app para Windows publicado no servidor ({ file, version }) ou null. */
+export function getDownload() {
   downloadP ||= fetch('/downloads/latest.json', { credentials: 'same-origin' })
     .then((r) => (r.ok ? r.json() : null))
     .then((d) => (d && typeof d.file === 'string' && /^[A-Za-z0-9][A-Za-z0-9._ -]{0,100}$/.test(d.file) ? d : null))
@@ -69,8 +70,8 @@ export function renderAuth(root, onDone, mode = modeFromPath()) {
 
   const form = h('form', { class: 'auth-card', attrs: { novalidate: true } },
     brand(),
-    h('h1', { text: isReg ? 'Criar uma conta' : 'Que bom te ver de novo!' }),
-    h('p', { class: 'muted center', text: isReg ? 'Leva menos de um minuto.' : 'Entre para continuar a conversa.' }),
+    h('h1', { text: isReg ? 'Criar uma conta' : 'De volta ao papo' }),
+    h('p', { class: 'muted center', text: isReg ? 'Leva menos de um minuto.' : 'Entre com o seu usuário para retomar as conversas de onde parou.' }),
     field('Nome de usuário', username, isReg ? 'Letras minúsculas sem acento, números, "_" e ".". Ex.: ana_souza' : null),
     isReg && field('Nome de exibição (opcional)', displayName, 'É como as pessoas vão te ver. Pode ter acentos e espaços.'),
     isReg && emailBox,
@@ -102,9 +103,16 @@ export function renderAuth(root, onDone, mode = modeFromPath()) {
         : h('span', { class: 'muted small', text: 'Esqueceu a senha? Fale com o suporte do servidor.' }));
     }
   });
-  if (!isDesktopApp()) {
+  // Celular (Android, iPhone, iPad) no navegador: o caminho para instalar o PAPO na tela inicial (PWA).
+  const mobile = /Android|iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  const installed = window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone === true;
+  if (mobile && !installed && !isDesktopApp()) {
+    dlBox.append('Quer o PAPO na tela inicial? ', h('a', { href: '/instalar', text: 'Veja como instalar', attrs: { 'data-testid': 'auth-install' } }));
+  } else if (!isDesktopApp()) {
     getDownload().then((d) => {
-      if (!d || !form.isConnected) return;
+      if (!form.isConnected) return;
+      // Sem instalador neste servidor (o oficial publica no GitHub): a página /instalar tem o Windows e o navegador.
+      if (!d) { dlBox.append('Prefere o aplicativo? ', h('a', { href: '/instalar?aparelho=computador', text: 'Veja como instalar', attrs: { 'data-testid': 'auth-install-pc' } })); return; }
       dlBox.append('Prefere o aplicativo? ', h('a', { href: '/downloads/' + encodeURIComponent(d.file), text: `Baixar para Windows${d.version ? ' (v' + d.version + ')' : ''}` }));
     });
   }

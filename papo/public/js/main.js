@@ -1,5 +1,6 @@
 // Início do aplicativo: verifica a sessão, carrega o estado e liga as telas.
 import './images.js'; // refaz o carregamento de fotos que falham (precisa ser o primeiro)
+import { installErrorHandlers, reportError } from './errors.js';
 import * as appearance from './appearance.js'; // tema/escala já na abertura (antes do login), sem "piscar"
 import { h, clear } from './dom.js';
 import { S, on, putUser } from './state.js';
@@ -12,15 +13,22 @@ import { openChat, rerenderVisible } from './chat.js';
 import { openInviteLanding, parseInviteCode } from './serverSettings.js';
 import * as realtime from './realtime.js';
 import * as voice from './voice.js';
-import { toast } from './ui.js';
+import * as fpc from './friendpc.js';
+import { toast, confirmDialog } from './ui.js';
 import { loadFriends } from './friends.js';
 import * as notif from './notifications.js';
+import * as pwa from './pwa.js';
 import { initShell, closeDrawers, setSideOpen } from './shell.js';
 import { bindSwitcherShortcut } from './switcher.js';
 import { initActivity } from './activity.js';
+import { openUserSettings } from './settings.js';
+import { markPlusReturn } from './plusPage.js';
+import * as outbox from './outbox.js';
 
 const root = document.getElementById('app');
 let started = false;
+installErrorHandlers(); // erro inesperado nunca passa em silêncio (aviso amigável + diagnóstico limpo)
+pwa.registerServiceWorker(); // app instalado (PWA) e tela "Sem conexão"; não guarda páginas nem dados (sw.js)
 
 // Sessão perdida: espera um instante antes de ir para o login, porque o aviso do servidor ("conta suspensa",
 // com os dados da tela de suspensão) pode estar chegando pela conexão em tempo real ao mesmo tempo.
@@ -51,22 +59,40 @@ async function boot() {
     return;
   }
   setCsrf(me.csrf);
-  await startApp();
+  try {
+    await startApp();
+  } catch (e) {
+    // Falha ao carregar o app (ex.: a conexão caiu no meio): em vez de ficar preso em "Carregando…", explica e
+    // oferece tentar de novo. O diagnóstico técnico vai para o registro de erros.
+    reportError(e, { kind: 'error', quiet: true });
+    clear(root);
+    root.append(h('div', { class: 'boot' }, logo(64),
+      h('p', { text: e?.status === 0 ? 'Não foi possível conectar ao servidor.' : 'Não foi possível abrir o Papo agora.' }),
+      h('button', { class: 'btn primary', type: 'button', text: 'Tentar de novo', on: { click: () => location.reload() } })));
+  }
 }
 
 function showAuth() {
   if (!/^\/(entrar|cadastro)$/.test(location.pathname)) history.replaceState(null, '', '/entrar' + location.search);
   const ban = takeSuspension(); // a conta acabou de ser suspensa enquanto o app estava aberto
   if (ban) { renderSuspended(root, ban, () => renderAuth(root, () => { location.href = '/app'; }, 'login')); return; }
-  if (new URLSearchParams(location.search).get('conta') === 'excluida') setTimeout(() => toast('Sua conta foi excluída.'), 100);
+  const q = new URLSearchParams(location.search);
+  if (q.get('conta') === 'excluida') setTimeout(() => toast('Sua conta foi excluída.'), 100);
+  // Sessão encerrada de outro aparelho (Dispositivos e sessões) ou senha trocada em outro lugar.
+  if (q.get('sessao') === 'encerrada') setTimeout(() => toast('Esta sessão foi encerrada em outro aparelho. Entre de novo para continuar.'), 100);
+  if (q.get('sessao') === 'senha') setTimeout(() => toast('A senha da conta foi trocada em outro aparelho. Entre com a senha nova.'), 100);
   renderAuth(root, () => { location.href = '/app'; });
 }
 
 function loadState(data) {
   S.me = data.user;
   putUser(S.me);
+  if (outbox.owner() !== S.me.id) outbox.init(S.me.id); // fila de envio e rascunhos deste aparelho (só na primeira carga)
   appearance.apply(); // preferências da conta (ou deste aparelho)
   S.limits = data.limits;
+  S.billing = data.billing || { available: false };
+  S.modPending = data.modPending ?? 0; // o servidor só manda para quem analisa denúncias
+  S.notifyPrefs = new Map(Object.entries(data.notifyPrefs || {}).map(([k, v]) => [Number(k), v]));
   loadFriends().catch(() => {}); // amigos e bloqueios (a tela inicial e os cartões de perfil usam)
   S.plusEmojis = data.plusEmojis;
   S.iceServers = data.iceServers;
@@ -108,6 +134,21 @@ async function resync() {
   await openChat(S.current.channelId);
 }
 
+// Versão nova do PAPO no servidor (abas abertas e app instalado): aviso discreto; só recarrega quando a pessoa pede.
+// Mensagens não enviadas e rascunhos ficam guardados neste aparelho e sobrevivem à recarga.
+function showUpdateNotice() {
+  if (document.querySelector('.update-notice')) return;
+  const update = async () => {
+    if (voice.currentRoom() && !(await confirmDialog({ title: 'Atualizar agora?', message: 'Atualizar recarrega o PAPO e encerra a chamada em andamento. Se preferir, atualize quando a chamada terminar.', confirmLabel: 'Atualizar agora' }))) return;
+    location.reload();
+  };
+  const box = h('div', { class: 'update-notice', attrs: { role: 'status', 'data-testid': 'update-notice' } },
+    h('span', { class: 'update-notice-text', text: 'Uma versão nova do PAPO está disponível.' }),
+    h('button', { class: 'btn primary small', type: 'button', text: 'Atualizar', attrs: { 'data-testid': 'update-now' }, on: { click: update } }),
+    h('button', { class: 'btn link small', type: 'button', text: 'Depois', attrs: { 'data-testid': 'update-later' }, on: { click: () => box.remove() } }));
+  document.body.append(box);
+}
+
 async function startApp() {
   if (started) return;
   started = true;
@@ -136,6 +177,8 @@ async function startApp() {
   on('server-structure', (sid) => { if (S.current.serverId === sid) renderHeader(); });
   on('people', () => { renderMembers(); renderSidebar(); renderHeader(); });
   on('me', () => { renderUserPanel(); renderMembers(); renderRail(); });
+  on('mod-reports', () => renderUserPanel()); // contador de denúncias pendentes na engrenagem (equipe do Papo)
+  on('outbox', () => renderSidebar()); // lápis (rascunho) e alerta (mensagem não enviada) nos canais e conversas
   on('voice', () => { renderSidebar(); renderRail(); renderUserPanel(); });
   on('friends', () => { if (S.current.serverId == null) renderSidebar(); }); // contador de pedidos em "Amigos"
   on('layout', () => { renderHeader(); renderMembers(); });
@@ -147,12 +190,22 @@ async function startApp() {
   initActivity(); // atividade atual (Rich Presence): manual e, no app do Windows, detecção automática se ligada
   const invite = sessionStorage.getItem('papo.invite');
   sessionStorage.removeItem('papo.invite');
+  // Voltou da página de pagamento (?plus=retorno). A volta em si não prova nada: a seção Papo Plus
+  // mostra o que o SERVIDOR confirmou (o aviso do provedor pode levar alguns instantes para chegar).
+  const plusReturn = new URLSearchParams(location.search).get('plus') === 'retorno';
   const r = routeFromUrl();
   go(r.serverId, r.channelId, { replace: true });
-  if (invite) openInviteLanding(parseInviteCode(invite));
+  if (plusReturn) {
+    const q = new URLSearchParams(location.search);
+    q.delete('plus');
+    history.replaceState(null, '', location.pathname + (q.size ? '?' + q : '') + location.hash);
+    markPlusReturn();
+    openUserSettings('plus');
+  } else if (invite) openInviteLanding(parseInviteCode(invite));
 
   // Notificações do sistema (Windows, Mac, celular): pede permissão e liga o push.
   notif.init({ openChannel: (cid, mid) => chat.jumpTo(cid, mid) }).catch(() => {});
+  pwa.watchForUpdates(showUpdateNotice); // versão nova no servidor: aviso discreto com "Atualizar"
 
   // Ausente automático após 10 minutos sem atividade (só se estiver "online").
   let idleTimer = null;
@@ -174,7 +227,11 @@ async function startApp() {
   activity();
 
   // Expõe informações de voz para diagnóstico (usado nos testes automáticos de WebRTC).
-  window.__papo = { S, voice: { info: voice.debugInfo, stats: voice.debugStats } };
+  window.__papo = {
+    S,
+    voice: { info: voice.debugInfo, stats: voice.debugStats, remote: voice.debugRemoteStream, capScreen: voice.debugCapScreenBitrate },
+    fpc: { state: fpc.debugState, sendRaw: fpc.debugSendRaw }, // Friend-PC (diagnóstico)
+  };
 }
 
 boot();

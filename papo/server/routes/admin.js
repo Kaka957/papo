@@ -10,7 +10,9 @@ import { logAccess } from '../auth.js';
 import * as v from '../validate.js';
 import { publicUser } from '../model.js';
 import { broadcastUser } from '../events.js';
-import { isAdmin, isOwner, isEnvAdmin, changePlus, plusStatus, plusHistory, PERMANENT, DAY } from '../plus.js';
+import { isAdmin, isOwner, isEnvAdmin, isModerator, changePlus, plusStatus, plusOrigin, plusHistory, PERMANENT, DAY } from '../plus.js';
+import { pendingCount, notifyStaff, actionRow } from '../reports.js'; // actionRow: o mesmo formato no painel e na central (com caseId)
+import { billingFor } from '../billing.js';
 import {
   assertCanModerate, adminLog, applyBan, liftBan, banInfo, banHistory, banDuration, banReason, requiredReason, isBanned,
 } from '../moderation.js';
@@ -40,7 +42,8 @@ function adminRow(u, now = Date.now()) {
     admin: isAdmin(u),
     owner: isOwner(u),
     envAdmin: isEnvAdmin(u),
-    plus: plusStatus(u.plus_until, now),
+    moderator: isModerator(u),
+    plus: { ...plusStatus(u.plus_until, now), ...plusOrigin(u, now) },
     banned: banState(u, now),
   };
 }
@@ -63,11 +66,6 @@ async function signals(userId, now) {
   return { sameDevice: sameDevice.map(row), sameIp: sameIp.map(row) };
 }
 
-const actionRow = (a) => ({
-  id: a.id, admin: a.admin_label, adminId: a.admin_id, action: a.action, targetId: a.target_id, target: a.target_label,
-  reason: a.reason, detail: a.detail, result: a.result, createdAt: Number(a.created_at),
-});
-
 /** Tudo o que o painel mostra de uma conta. */
 async function detail(u) {
   const now = Date.now();
@@ -84,6 +82,8 @@ async function detail(u) {
       counts: { servers: Number(counts.servers), owned: Number(counts.owned), messages: Number(counts.messages), sessions: Number(counts.sessions) },
     },
     history: await plusHistory(u.id, { withGranter: true }),
+    // Assinatura e pagamentos: só leitura (o que o provedor confirmou). Pagamento não se altera pelo painel.
+    billing: await billingFor(u.id, { admin: true }),
     ban: await banInfo(u, now),
     bans: await banHistory(u.id, now),
     signals: await signals(u.id, now),
@@ -106,6 +106,7 @@ export default function register(r) {
       plusExpiringWeek: await c('SELECT COUNT(*) AS c FROM users WHERE plus_until > ? AND plus_until <= ?', now, now + 7 * DAY),
       banned: await c('SELECT COUNT(*) AS c FROM users WHERE banned_until > ?', now),
       securityOpen: await c('SELECT COUNT(*) AS c FROM security_events WHERE reviewed_at IS NULL'),
+      reportsPending: await pendingCount(),
       recent: (await all('SELECT * FROM admin_actions ORDER BY id DESC LIMIT 8')).map(actionRow),
       me: { owner: isOwner(ctx.user), ownerConfigured: config.ownerUserId > 0 || !!(await get('SELECT 1 FROM users WHERE is_owner = 1 LIMIT 1')) },
       payments: false, // não há integração de pagamento: o Plus é concedido manualmente por aqui
@@ -136,7 +137,8 @@ export default function register(r) {
       const ids = [...config.adminUserIds, config.ownerUserId].filter(Boolean);
       where.push(`(is_admin = 1 OR is_owner = 1${ids.length ? ` OR id IN (${ids.map(() => '?').join(',')})` : ''})`);
       params.push(...ids);
-    } else if (filter !== 'all') fail(400, 'Filtro inválido.');
+    } else if (filter === 'moderators') { where.push('is_moderator = 1 AND is_admin = 0 AND is_owner = 0'); }
+    else if (filter !== 'all') fail(400, 'Filtro inválido.');
     const order = filter === 'plus' || filter === 'expiring' ? 'plus_until ASC, id' : filter === 'expired' ? 'plus_until DESC, id'
       : filter === 'banned' ? 'banned_until ASC, id' : 'id DESC';
     const rows = await all(
@@ -168,7 +170,9 @@ export default function register(r) {
     await logAccess(ctx.user, ctx.ip, `admin-plus-${res.action}:${target.id}`, true);
     await adminLog(ctx.user, 'plus-' + res.action, target, {
       reason: note.trim() || null,
-      detail: res.until >= PERMANENT ? 'permanente' : res.until > Date.now() ? 'até ' + new Date(res.until).toISOString().slice(0, 10) : 'sem Plus',
+      // o que a equipe mudou foi a CONCESSÃO; o período pago (se houver) aparece só como contexto
+      detail: (res.grantUntil >= PERMANENT ? 'concessão permanente' : res.grantUntil > Date.now() ? 'concessão até ' + new Date(res.grantUntil).toISOString().slice(0, 10) : 'sem concessão da equipe')
+        + (res.paidUntil > Date.now() ? ' · período pago até ' + new Date(res.paidUntil).toISOString().slice(0, 10) : ''),
     });
     await broadcastUser(target.id); // a pessoa vê na hora (selo, limites, página do Plus)
     const u = await get('SELECT * FROM users WHERE id = ?', target.id);
@@ -219,6 +223,25 @@ export default function register(r) {
     await run('UPDATE users SET is_admin = ? WHERE id = ?', b.admin ? 1 : 0, target.id);
     await adminLog(ctx.user, b.admin ? 'admin-add' : 'admin-remove', target);
     await broadcastUser(target.id); // aparece/some a aba de administração
+    return detail(await get('SELECT * FROM users WHERE id = ?', target.id));
+  });
+
+  // ------------------------------------------------------------ moderador do Papo (Etapa 9)
+  // { moderator: true|false }. Administradores (e o proprietário) nomeiam; o moderador só analisa denúncias.
+  r.post('/api/admin/users/:userId/moderator', async (ctx) => {
+    requireAdmin(ctx);
+    limit(limiters.admin, 'admrole:' + ctx.user.id, 'Muitas alterações seguidas. Aguarde um pouco.');
+    const b = await ctx.body();
+    if (typeof b.moderator !== 'boolean') fail(400, 'Informe moderator: true ou false.');
+    const target = await targetUser(ctx);
+    await assertCanModerate(ctx.user, target, 'moderator');
+    if (isAdmin(target)) fail(409, 'Esta conta é administradora: administradores já analisam denúncias.');
+    if (b.moderator && isBanned(target)) fail(409, 'Retire a suspensão antes de tornar esta conta moderadora.');
+    if ((target.is_moderator === 1) === b.moderator) return detail(target);
+    await run('UPDATE users SET is_moderator = ? WHERE id = ?', b.moderator ? 1 : 0, target.id);
+    await adminLog(ctx.user, b.moderator ? 'moderator-add' : 'moderator-remove', target);
+    await broadcastUser(target.id); // aparece/some a central de denúncias para a pessoa
+    if (b.moderator) notifyStaff().catch(() => {});
     return detail(await get('SELECT * FROM users WHERE id = ?', target.id));
   });
 

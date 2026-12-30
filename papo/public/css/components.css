@@ -1,0 +1,410 @@
+/* =====================================================================================
+   PAPO — fundação visual: BASE E COMPONENTES
+   Usa só os tokens de tokens.css (carregado antes). As telas (app.css, carregado depois) montam o layout
+   com estes componentes e podem ajustar posição e tamanho, mas não devem redefinir cores nem estados.
+   Catálogo, regras de uso e acessibilidade: docs/DESIGN-SYSTEM.md.
+
+   Índice: base · utilitários · movimento · botões · botões de ícone · campos · interruptor · selos e etiquetas ·
+   avatar e presença · menus · dicas · avisos · modais · alertas · estados vazios · carregamento · erro
+   ===================================================================================== */
+
+/* ------------------------------------------------------------------ base */
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+/* Sem "puxar para atualizar" nem "deslizar para voltar" do navegador: o app usa esses gestos (abrir o menu). */
+html, body { overscroll-behavior: none; }
+body {
+  background: var(--bg-2); color: var(--text); font: var(--fw-regular) var(--fs)/var(--lh) var(--font); overflow: hidden;
+  -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; text-rendering: optimizeLegibility;
+  -webkit-tap-highlight-color: transparent;
+}
+#app { height: 100%; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+button:disabled { cursor: var(--disabled-cursor); opacity: var(--disabled-opacity); }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; text-underline-offset: 2px; }
+input, textarea, select { font: inherit; color: inherit; }
+img { display: block; }
+h1, h2, h3, h4 { font-family: var(--font-display); }
+h1, h2, h3 { letter-spacing: var(--ls-snug); }
+:focus { outline: none; }
+/* Foco visível só para quem navega pelo teclado: anel no azul de destaque, ≥ 3:1 em todas as superfícies. */
+:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: var(--focus-offset); border-radius: var(--radius-xs); }
+::selection { background: var(--selection-bg); color: var(--selection-fg); }
+
+/* barras de rolagem discretas */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: var(--radius-full); border: 3px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background-color: var(--scroll-thumb-hover); }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-corner { background: transparent; }
+@supports (-moz-appearance: none) { * { scrollbar-width: thin; scrollbar-color: var(--scroll-thumb-hover) transparent; } }
+
+/* ------------------------------------------------------------------ utilitários */
+.hidden { display: none !important; }
+.muted { color: var(--muted); }
+.small { font-size: var(--fs-sm); }
+.center { text-align: center; }
+.pad { padding: var(--space-3) var(--space-4); }
+.grow { flex: 1; min-width: 0; }
+.row { display: flex; align-items: center; }
+.col { display: flex; flex-direction: column; gap: var(--space-1-5); align-items: flex-start; }
+.gap { gap: var(--space-2-5); }
+.spacer { flex: 1; }
+.ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.green { color: var(--success); }  /* ícones de "certo"/"entrou" */
+.red { color: var(--danger); }     /* ícones de "silenciado", "ensurdecido" */
+.icon { flex: none; }
+/* só para leitores de tela */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+/* ------------------------------------------------------------------ movimento */
+/* Reduzir movimento (do sistema, ou escolhido em Aparência): as animações terminam na hora. */
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="full"]) *, :root:not([data-motion="full"]) *::before, :root:not([data-motion="full"]) *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; scroll-behavior: auto !important; }
+}
+:root[data-motion="reduce"] *, :root[data-motion="reduce"] *::before, :root[data-motion="reduce"] *::after {
+  animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; scroll-behavior: auto !important;
+}
+@keyframes fade { from { opacity: 0; } }
+@keyframes rise { from { opacity: 0; transform: translateY(8px) scale(.985); } }
+@keyframes slide-up { from { opacity: 0; transform: translateY(6px); } }
+@keyframes pop-in { from { opacity: 0; transform: scale(.97) translateY(-2px); } }
+@keyframes modal-in { from { transform: scale(.96) translateY(6px); opacity: 0; } }
+@keyframes tip-in { from { opacity: 0; transform: scale(.96); } }
+@keyframes badge-in { from { transform: scale(.4); opacity: 0; } }
+@keyframes pulse { 50% { transform: scale(.92); opacity: .65; } }
+@keyframes shimmer { to { transform: translateX(100%); } }
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes appear { to { opacity: 1; } }
+
+/* ------------------------------------------------------------------ botões */
+/* Variantes definem --btn-bg / --btn-fg / --btn-bg-hover / --btn-bg-active; a base aplica estados e foco.
+   primary: ação principal (uma por área) · secondary: ações comuns · success · danger (destrutiva, confirmada)
+   danger-outline: destrutiva sem destaque · link: ação de texto · active-tool: ferramenta ligada (câmera, tela)
+   plus-cta: assinatura Papo Plus. Tamanhos: padrão (38px), .small (32px), .tiny (24px), .block (largura toda). */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1-5); min-height: var(--control-h); padding: 0 var(--space-4);
+  border-radius: var(--radius); font: var(--type-button); white-space: nowrap; text-decoration: none !important;
+  background: var(--btn-bg, transparent); color: var(--btn-fg, inherit);
+  transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease), transform var(--t-fast) var(--ease), filter var(--t-fast) var(--ease);
+  user-select: none;
+}
+.btn:hover:not(:disabled) { background: var(--btn-bg-hover, var(--btn-bg, transparent)); }
+.btn:active:not(:disabled) { background: var(--btn-bg-active, var(--btn-bg-hover, var(--btn-bg, transparent))); transform: translateY(1px); }
+.btn.block { width: 100%; }
+.btn.small { min-height: var(--control-h-sm); padding: 0 var(--space-3); font: var(--type-button-sm); border-radius: var(--radius-sm); }
+.btn.tiny { min-height: var(--control-h-xs); padding: 0 var(--space-2); font: var(--fw-semibold) var(--fs-xs)/var(--lh-tight) var(--font); border-radius: var(--radius-xs); }
+.btn.primary { --btn-bg: var(--accent); --btn-fg: var(--on-accent); --btn-bg-hover: var(--accent-hover); --btn-bg-active: var(--accent-active); box-shadow: var(--btn-sheen); }
+.btn.secondary { --btn-bg: var(--bg-4); --btn-fg: var(--text-strong); --btn-bg-hover: var(--bg-5); }
+.btn.success { --btn-bg: var(--success-solid); --btn-fg: var(--on-solid); --btn-bg-hover: var(--success-solid-hover); }
+.btn.danger { --btn-bg: var(--danger-solid); --btn-fg: var(--on-solid); --btn-bg-hover: var(--danger-solid-hover); }
+.btn.danger-outline { --btn-fg: var(--danger-text); --btn-bg-hover: var(--danger-solid); box-shadow: inset 0 0 0 1px var(--danger); }
+.btn.danger-outline:hover:not(:disabled) { color: var(--on-solid); box-shadow: none; }
+.btn.link { --btn-fg: var(--text); padding: 0 var(--space-2-5); }
+.btn.link:hover:not(:disabled) { text-decoration: underline !important; text-underline-offset: 2px; }
+.btn.active-tool { --btn-bg: var(--accent-soft-2); --btn-fg: var(--accent-text); --btn-bg-hover: var(--accent-soft-3); }
+.btn.plus-cta { --btn-bg: var(--plus-gradient-solid); --btn-fg: var(--white); }
+.btn.plus-cta:hover:not(:disabled) { filter: brightness(1.08); }
+/* Ocupado (a ação está a caminho do servidor): depois de 300 ms o texto dá lugar a um indicador girando.
+   Ações rápidas terminam antes e nada pisca. ui.js marca aria-busy enquanto espera. */
+.btn[aria-busy="true"] { position: relative; animation: btn-busy 1ms .3s forwards; }
+.btn[aria-busy="true"]::after {
+  content: ""; position: absolute; left: 50%; top: 50%; width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 50%;
+  border: 2px solid var(--btn-fg, var(--text)); border-right-color: transparent; opacity: 0;
+  animation: spin .75s linear infinite, appear 1ms .3s forwards;
+}
+@keyframes btn-busy { to { color: transparent; } }
+.link { color: var(--link); cursor: pointer; }
+.link:hover { text-decoration: underline; text-underline-offset: 2px; }
+
+/* ------------------------------------------------------------------ botões de ícone */
+/* Sempre com aria-label (e dica). Padrão 32px; .tiny 22px; .round 48px (controles da chamada). */
+.icon-btn {
+  display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: var(--radius-sm);
+  color: var(--muted); flex: none; transition: color var(--t-fast) var(--ease), background-color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease);
+}
+.icon-btn:hover { color: var(--text-strong); background: var(--hover); }
+.icon-btn:active { transform: scale(.94); }
+.icon-btn.active { color: var(--accent-text); background: var(--selected); } /* ligado/selecionado = azul (como na lateral) */
+.icon-btn.red, .icon-btn.red:hover { color: var(--danger); }
+.icon-btn.danger:hover { color: var(--danger); background: var(--danger-soft); }
+.icon-btn.tiny { width: 22px; height: 22px; border-radius: var(--radius-xs); }
+.icon-btn.round { width: 48px; height: 48px; border-radius: 50%; background: var(--bg-4); color: var(--text-strong); }
+.icon-btn.round:hover { background: var(--bg-5); }
+.icon-btn.round.off { background: var(--text-strong); color: var(--bg-1); }
+.icon-btn.round.off:hover { background: var(--text); }
+.icon-btn.round.on { background: var(--accent); color: var(--on-accent); }
+.icon-btn.round.on:hover { background: var(--accent-hover); }
+/* desligar a chamada: vermelho sólido (ícone branco ≥ 4,5:1; antes 3,6:1) */
+.icon-btn.round.hangup { background: var(--danger-solid); color: var(--on-solid); }
+.icon-btn.round.hangup:hover { background: var(--danger-solid-hover); }
+
+/* ------------------------------------------------------------------ campos */
+/* .field = rótulo + controle + ajuda/erro. A borda do campo tem ≥ 3:1 com o fundo (o campo se distingue
+   sem depender só da cor de fundo); no foco, borda azul + halo. */
+.field { display: flex; flex-direction: column; gap: var(--space-1-5); margin-bottom: var(--space-4); }
+/* rótulos em caixa normal (identidade PAPO): "Nome de usuário", não "NOME DE USUÁRIO" */
+.label { font-size: var(--fs-sm); font-weight: var(--fw-semibold); line-height: var(--lh-snug); color: var(--muted); display: flex; align-items: center; gap: var(--space-2); }
+.label .counter { margin-left: auto; text-transform: none; font-weight: var(--fw-medium); letter-spacing: 0; }
+.help { font-size: 12.5px; color: var(--faint); line-height: var(--lh-text); }
+.input {
+  width: 100%; background: var(--field-bg); border: var(--border-w) solid var(--control-border); border-radius: var(--radius); padding: var(--space-2-5) var(--space-3); color: var(--text-strong);
+  transition: border-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease), background-color var(--t-fast) var(--ease);
+}
+.input::placeholder { color: var(--faint); }
+.input:hover:not(:disabled):not(:focus) { border-color: var(--control-border-hover); }
+.input:focus { border-color: var(--accent); box-shadow: var(--focus-shadow); }
+.input:focus-visible { outline: none; } /* o anel de foco do campo já é a borda + halo acima */
+.input:disabled { opacity: .6; cursor: var(--disabled-cursor); }
+.input[aria-invalid="true"] { border-color: var(--danger); }
+.input[aria-invalid="true"]:focus { box-shadow: 0 0 0 3px var(--danger-soft-2); }
+.input.small { padding: var(--space-1-5) var(--space-2-5); font-size: var(--fs-sm); }
+textarea.input { resize: vertical; min-height: 44px; line-height: var(--lh-text); }
+select.input { appearance: auto; cursor: pointer; }
+.check { display: flex; gap: var(--space-2-5); align-items: flex-start; margin: var(--space-2) 0; cursor: pointer; font-size: var(--fs); line-height: var(--lh-text); }
+.check input { margin-top: 2px; accent-color: var(--accent); width: 16px; height: 16px; flex: none; cursor: pointer; }
+.color-input { width: 64px; height: 40px; border: var(--border-w) solid var(--control-border); border-radius: var(--radius); background: var(--bg-0); cursor: pointer; padding: 3px; }
+.color-input:disabled { opacity: .4; cursor: var(--disabled-cursor); }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 var(--space-4); }
+/* cartão de opção (rádio) */
+.radio-card { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) 14px; background: var(--bg-2); border: var(--border-w) solid var(--line-2); border-radius: var(--radius); margin: var(--space-1-5) 0 var(--space-2-5); cursor: pointer; transition: border-color var(--t-fast) var(--ease), background-color var(--t-fast) var(--ease); }
+.radio-card:hover { border-color: var(--line-3); }
+.radio-card:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.radio-card:has(input:focus-visible) { outline: var(--focus-width) solid var(--focus-ring); outline-offset: var(--focus-offset); }
+.radio-card div { display: flex; flex-direction: column; }
+.radio-card input { accent-color: var(--accent); }
+
+/* ------------------------------------------------------------------ cartões de escolha */
+/* Grupo de opções exclusivas em cartões (role=radiogroup; setas trocam a escolha). O escolhido ganha a borda
+   e o fundo de seleção e a marca no canto. Usado em Configurações › Aparência (tema, densidade, hora, animações). */
+.choice-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: var(--space-3); }
+.choice-card {
+  position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 2px; min-width: 0; text-align: left;
+  padding: var(--space-3) var(--space-10) var(--space-3) var(--space-4); background: var(--bg-3); color: var(--text);
+  border: var(--border-w) solid var(--line-2); border-radius: var(--radius-lg);
+  transition: border-color var(--t-fast) var(--ease), background-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
+}
+.choice-card:hover { border-color: var(--line-3); }
+.choice-card:not(.active):hover { background: var(--bg-4); }
+.choice-card.active { border-color: var(--accent); background: var(--selected); box-shadow: inset 0 0 0 1px var(--accent); }
+.cc-label { font-weight: var(--fw-semibold); color: var(--text-strong); }
+.cc-desc { font-size: var(--fs-sm); line-height: var(--lh-text); color: var(--muted); }
+.cc-check {
+  position: absolute; top: var(--space-3); right: var(--space-3); width: 20px; height: 20px; display: grid; place-items: center;
+  border-radius: var(--radius-full); border: 2px solid var(--control-border); background: var(--field-bg); color: transparent;
+}
+.choice-card.active .cc-check { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.choice-cards.themes .choice-card { padding: var(--space-2) var(--space-3) var(--space-3); }
+.choice-cards.themes .cc-check { top: var(--space-3); right: var(--space-4); }
+
+/* ------------------------------------------------------------------ controle deslizante */
+/* Trilho com a parte preenchida em --accent (--fill vem do JS), botão com borda visível nos temas claros. */
+.range-row { display: flex; flex-direction: column; gap: var(--space-1); max-width: 440px; margin: var(--space-2) 0 var(--space-1); }
+.range-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); }
+.range-head .label { margin: 0; }
+.range-value { font-weight: var(--fw-semibold); color: var(--text-strong); font-variant-numeric: tabular-nums; }
+.range {
+  width: 100%; height: 6px; margin: var(--space-2) 0; appearance: none; -webkit-appearance: none; cursor: pointer;
+  border-radius: var(--radius-full); background: linear-gradient(90deg, var(--accent) var(--fill, 50%), var(--switch-off) var(--fill, 50%));
+}
+.range::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; border-radius: 50%; background: var(--knob); box-shadow: 0 0 0 1px var(--control-border), var(--shadow-knob); }
+.range::-moz-range-thumb { width: 18px; height: 18px; border: 0; border-radius: 50%; background: var(--knob); box-shadow: 0 0 0 1px var(--control-border), var(--shadow-knob); }
+.range:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: 6px; }
+.range-ticks { display: flex; justify-content: space-between; font-size: var(--fs-xs); color: var(--faint); font-variant-numeric: tabular-nums; }
+
+/* ------------------------------------------------------------------ interruptor */
+/* Trilho desligado com ≥ 3:1 sobre o fundo; ligado no azul principal. Linha com texto: .toggle-row. */
+.switch { position: relative; display: inline-block; width: 40px; height: 24px; flex: none; }
+.switch input { opacity: 0; width: 0; height: 0; }
+.switch span { position: absolute; inset: 0; background: var(--switch-off); border-radius: var(--radius-full); transition: background-color var(--t) var(--ease); cursor: pointer; }
+.switch span::before { content: ""; position: absolute; width: 18px; height: 18px; left: 3px; top: 3px; background: var(--knob); border-radius: 50%; transition: transform var(--t) var(--ease); box-shadow: var(--shadow-knob); }
+.switch input:checked + span { background: var(--switch-on); }
+.switch input:checked + span::before { transform: translateX(16px); }
+.switch input:disabled + span { opacity: var(--disabled-opacity); cursor: var(--disabled-cursor); }
+.switch input:focus-visible + span { outline: var(--focus-width) solid var(--focus-ring); outline-offset: var(--focus-offset); }
+.toggle-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding: var(--space-3) 0; border-bottom: var(--border-w) solid var(--line); cursor: pointer; }
+.toggle-row .tr-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.toggle-row .tr-label { font-weight: var(--fw-semibold); color: var(--text-strong); }
+.toggle-row.disabled { opacity: var(--disabled-opacity); cursor: var(--disabled-cursor); }
+.toggle-group { padding-left: var(--space-4); border-left: var(--border-w-strong) solid var(--line-2); margin: var(--space-1) 0 var(--space-2) var(--space-1); transition: opacity var(--t) var(--ease); }
+
+/* ------------------------------------------------------------------ selos e etiquetas */
+/* Contador (menções, não lidas): vermelho sólido com branco ≥ 4,5:1 (antes 3,6:1). */
+.badge {
+  min-width: 18px; height: 18px; padding: 0 5px; border-radius: var(--radius-full); background: var(--danger-solid); color: var(--on-solid);
+  font: var(--fw-bold) 11px/1 var(--font); display: inline-flex; align-items: center; justify-content: center;
+  box-shadow: 0 0 0 3px var(--bg-0); font-variant-numeric: tabular-nums; animation: badge-in var(--t) var(--ease-out);
+}
+.badge.inline { box-shadow: none; margin-left: var(--space-1); }
+/* "AO VIVO" (transmissão de tela): mesmo vermelho sólido do contador */
+.live-badge { background: var(--danger-solid); color: var(--on-solid); font: var(--fw-heavy) var(--fs-2xs)/1.45 var(--font); padding: 1px 6px; border-radius: var(--radius-full); letter-spacing: .04em; flex: none; }
+.kbd { display: inline-flex; align-items: center; padding: 1px 5px; border-radius: var(--radius-xs); background: var(--bg-4); color: var(--muted); font: var(--fw-semibold) var(--fs-2xs)/1.4 var(--font); border: var(--border-w) solid var(--line-2); }
+.lock-tag { display: inline-flex; align-items: center; gap: 3px; background: var(--accent); color: var(--on-accent); padding: 1px 7px; border-radius: var(--radius-full); font-size: 10px; letter-spacing: .02em; }
+.plus-badge { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: var(--radius-sm); background: var(--accent); color: var(--on-accent); flex: none; }
+.plus-badge.small { width: 16px; height: 16px; border-radius: 5px; }
+
+/* ------------------------------------------------------------------ avatar e presença */
+/* Sinais de presença do PAPO (Etapa 12, docs/IDENTIDADE-VISUAL.md). A presença não depende só da cor: cada estado tem
+   uma FORMA própria, que continua diferente em escala de cinza e para quem não distingue cores:
+     disponível (online) = círculo cheio · ausente = pausa (círculo com duas barras vazadas)
+     não perturbe = quadrado arredondado ("parado") · invisível/offline = traço deitado ("desligado").
+   A forma é uma máscara SVG (sem cor nenhuma); a cor vem do token --status-*. O mesmo sinal aparece no avatar, nas
+   listas, no cabeçalho da conversa, no perfil e no menu de status. */
+:root {
+  --sig-online: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Ccircle cx='5' cy='5' r='5'/%3E%3C/svg%3E");
+  --sig-idle: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath fill-rule='evenodd' d='M5 0a5 5 0 1 1 0 10A5 5 0 0 1 5 0ZM2.9 2.7h1.6v4.6H2.9ZM5.5 2.7h1.6v4.6H5.5Z'/%3E%3C/svg%3E");
+  --sig-dnd: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Crect x='.7' y='.7' width='8.6' height='8.6' rx='2.4'/%3E%3C/svg%3E");
+  --sig-offline: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Crect y='3.1' width='10' height='3.8' rx='1.9'/%3E%3C/svg%3E");
+}
+.avatar { position: relative; flex: none; border-radius: 50%; --ring: var(--bg-1); }
+.avatar img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; background: var(--bg-3); }
+/* estado → forma e cor (vale para o selo do avatar e para os sinais soltos) */
+:is(.presence, .presence-dot, .pc-dot, .sb-dot) { --sig: var(--sig-offline); --sig-c: var(--status-offline); }
+:is(.presence, .presence-dot, .pc-dot).online, .st-online .sb-dot { --sig: var(--sig-online); --sig-c: var(--status-online); }
+:is(.presence, .presence-dot, .pc-dot).idle, .st-idle .sb-dot { --sig: var(--sig-idle); --sig-c: var(--status-idle); }
+:is(.presence, .presence-dot, .pc-dot).dnd, .st-dnd .sb-dot { --sig: var(--sig-dnd); --sig-c: var(--status-dnd); }
+/* selo no canto do avatar: um recorte do fundo (--ring) com o sinal dentro */
+.presence {
+  position: absolute; right: -2px; bottom: -2px; width: 36%; height: 36%; min-width: 10px; min-height: 10px; max-width: 18px; max-height: 18px;
+  border-radius: 50%; border: 3px solid var(--ring); background: var(--ring); box-sizing: content-box; transform: translate(1px, 1px);
+}
+.presence::before { content: ""; position: absolute; inset: 0; background: var(--sig-c); -webkit-mask: var(--sig) center / contain no-repeat; mask: var(--sig) center / contain no-repeat; }
+/* sinal solto (menu de status, listas, cabeçalho da conversa, perfil) */
+.presence.static { position: relative; display: inline-block; width: 10px; height: 10px; min-width: 0; min-height: 0; border: 0; border-radius: 0; flex: none; transform: none; background: none; }
+.presence-dot, .pc-dot, .sb-dot { display: inline-block; flex: none; background: var(--sig-c); -webkit-mask: var(--sig) center / contain no-repeat; mask: var(--sig) center / contain no-repeat; }
+.presence-dot { width: 10px; height: 10px; margin-left: var(--space-1); }
+
+/* ------------------------------------------------------------------ menus (dropdowns e menus de contexto) */
+.popout { position: fixed; z-index: var(--z-popover); background: var(--bg-elev); border-radius: var(--radius-lg); box-shadow: var(--shadow-3); max-height: calc(calc(100vh / var(--zoom, 1)) - 16px); overflow: auto; animation: pop-in var(--t-fast) var(--ease-out); transform-origin: var(--origin, top left); }
+.menu { padding: var(--space-1-5); min-width: 196px; }
+.menu-pop.wide .menu { min-width: 228px; }
+/* Itens de menu (Etapa 12): ícone à ESQUERDA do texto; passar o mouse = cinza neutro; foco do teclado = azul suave
+   com anel (o azul fica para seleção e foco). Itens sem ícone num menu com ícones alinham o texto pela mesma coluna. */
+.menu-item {
+  width: 100%; display: flex; align-items: center; justify-content: flex-start; gap: var(--space-2-5); min-height: 34px; padding: var(--space-1-5) var(--space-2-5);
+  border-radius: var(--radius-sm); font-size: var(--fs); font-weight: var(--fw-medium); color: var(--text); text-align: left;
+}
+.menu-item > .icon { order: -1; flex: none; color: var(--muted); }
+.menu:has(.menu-item > .icon) .menu-item:not(.has-check):not(:has(> .icon)) .menu-label { padding-left: calc(16px + var(--space-2-5)); }
+.menu-item:hover:not(:disabled) { background: var(--active); color: var(--text-strong); }
+.menu-item:hover:not(:disabled) > .icon { color: var(--text-strong); }
+.menu-item:focus-visible { background: var(--selected); color: var(--text-strong); outline: none; box-shadow: inset 0 0 0 2px var(--focus-ring); }
+.menu-item:focus-visible > .icon { color: var(--accent-text); }
+.menu-item.danger, .menu-item.danger > .icon { color: var(--danger-text); }
+.menu-item.danger:hover:not(:disabled), .menu-item.danger:focus-visible { background: var(--danger-soft); color: var(--danger-text); }
+.menu-item.danger:hover:not(:disabled) > .icon, .menu-item.danger:focus-visible > .icon { color: var(--danger-text); }
+.menu-item.accent, .menu-item.accent > .icon { color: var(--accent-text); }
+.menu-sep { height: 1px; background: var(--line-2); margin: 5px var(--space-1-5); }
+.menu-header { padding: var(--space-1-5) var(--space-2-5) var(--space-1); font: var(--fw-semibold) var(--fs-xs)/var(--lh-snug) var(--font); color: var(--faint); }
+.menu-item .menu-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.menu-item.has-check { justify-content: flex-start; gap: var(--space-2); }
+.menu-item .menu-check { width: 16px; height: 16px; flex: none; display: flex; align-items: center; justify-content: center; color: var(--accent-text); }
+.menu-item .menu-check .icon { color: inherit; }
+
+/* Folha (celular e telas só de toque): o menu de contexto sobe do pé da tela sobre uma camada escura, com itens de
+   48px ao alcance do polegar e o título do que está sendo mexido. Nunca sai da tela. */
+.sheet-scrim { position: fixed; inset: 0; z-index: calc(var(--z-popover) - 1); background: var(--scrim); animation: fade var(--t) var(--ease); }
+.popout.sheet {
+  left: 0; right: 0; bottom: 0; top: auto; width: 100%; max-width: 560px; margin: 0 auto;
+  max-height: calc(calc(var(--app-h, 100dvh) / var(--zoom, 1)) - 48px - var(--safe-top));
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0; padding-bottom: var(--safe-bottom);
+  animation: sheet-up var(--t-slow) var(--ease-out); transform-origin: bottom center;
+}
+.popout.sheet .menu { min-width: 0; padding: 0 var(--space-2) var(--space-2); }
+.popout.sheet .menu-item { min-height: 48px; padding: 0 var(--space-3); font-size: var(--fs-md); border-radius: var(--radius); }
+.popout.sheet .menu-sep { margin: var(--space-1) var(--space-3); }
+.sheet-grip { width: 36px; height: 4px; border-radius: var(--radius-full); background: var(--line-3); margin: var(--space-2) auto var(--space-1); }
+.sheet-title { padding: var(--space-1) var(--space-3) var(--space-2); font: var(--fw-semibold) var(--fs-sm)/var(--lh-snug) var(--font); color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (pointer: coarse) { .menu-item { min-height: 44px; } }
+
+/* ------------------------------------------------------------------ dicas (tooltips) */
+.tooltip {
+  position: fixed; z-index: var(--z-tooltip); background: var(--tooltip-bg); color: var(--tooltip-fg); font: var(--fw-semibold) var(--fs-sm)/1.35 var(--font); padding: var(--space-1-5) var(--space-2-5);
+  border-radius: var(--radius-sm); pointer-events: none; max-width: 300px; box-shadow: var(--shadow-2);
+  animation: tip-in var(--t-fast) var(--ease-out);
+}
+.tooltip::after { content: ""; position: absolute; left: var(--arrow-x, 50%); bottom: -4px; width: 8px; height: 8px; background: inherit; transform: translateX(-50%) rotate(45deg); border-radius: 1px; }
+.tooltip.below::after { bottom: auto; top: -4px; }
+.tooltip.right::after { left: -4px; top: 50%; bottom: auto; transform: translateY(-50%) rotate(45deg); }
+
+/* ------------------------------------------------------------------ avisos (toasts) */
+/* Um aviso por mensagem (os repetidos só renovam o tempo); no máximo 4 na tela. */
+.toasts { position: fixed; bottom: calc(24px + var(--safe-bottom)); left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: var(--space-2); z-index: var(--z-toast); align-items: center; pointer-events: none; width: max-content; max-width: calc(100vw - 32px); }
+.toast {
+  display: flex; align-items: center; gap: var(--space-2-5); background: var(--bg-elev); color: var(--text-strong); padding: var(--space-2-5) var(--space-4) var(--space-2-5) var(--space-3); border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-3); font-size: var(--fs); max-width: 520px; line-height: var(--lh); transition: opacity var(--t) var(--ease), transform var(--t) var(--ease);
+  animation: rise var(--t) var(--ease-out); pointer-events: auto;
+}
+.toast-icon { width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex: none; background: var(--info-soft); color: var(--info-text); }
+.toast.success .toast-icon { background: var(--success-soft); color: var(--success-text); }
+.toast.error .toast-icon { background: var(--danger-soft); color: var(--danger-text); }
+.toast.out { opacity: 0; transform: translateY(8px); }
+
+/* ------------------------------------------------------------------ modais */
+.modal-backdrop { position: fixed; inset: 0; background: var(--scrim); display: flex; align-items: center; justify-content: center; z-index: var(--z-modal); padding: calc(20px + var(--safe-top)) var(--space-4) calc(20px + var(--safe-bottom)); animation: fade var(--t) var(--ease); }
+.modal-backdrop.out { opacity: 0; transition: opacity var(--t) var(--ease-in); }
+.modal-backdrop.out .modal { transform: scale(.97); transition: transform var(--t) var(--ease-in); }
+.modal:focus-visible { outline: none; } /* a janela recebe o foco quando não tem campo: ela inteira já é o destaque */
+.modal { width: 100%; max-width: 480px; background: var(--surface-sheen), var(--bg-elev); border-radius: var(--radius-xl); box-shadow: var(--shadow-3); max-height: calc(calc(100dvh / var(--zoom, 1)) - 40px); display: flex; flex-direction: column; animation: modal-in var(--t-slow) var(--ease-out); overflow: hidden; }
+.modal-head { position: relative; padding: 22px 56px var(--space-1-5) 22px; text-align: left; }
+.modal-head h2 { margin: 0; font: var(--fw-bold) 19px/var(--lh-snug) var(--font-display); letter-spacing: var(--ls-snug); color: var(--text-strong); }
+.modal-head p { margin: var(--space-1-5) 0 0; font-size: var(--fs); line-height: var(--lh-text); color: var(--muted); }
+.modal-x { position: absolute; top: 14px; right: 14px; }
+.modal-body { padding: 14px 22px var(--space-2-5); overflow-y: auto; }
+.modal-body h4 { font: var(--fw-semibold) var(--fs-sm)/var(--lh-snug) var(--font); color: var(--muted); margin: 18px 0 var(--space-2); }
+.modal-foot { display: flex; justify-content: flex-end; gap: var(--space-2); padding: 14px 22px; background: var(--bg-1); flex-wrap: wrap; }
+.modal-foot .danger-outline { margin-right: auto; }
+.dialog-text { margin: 0 0 var(--space-2); line-height: var(--lh-text); }
+.msg-preview { background: var(--bg-2); border: var(--border-w) solid var(--line); border-radius: var(--radius); padding: var(--space-2-5) var(--space-3); margin-top: var(--space-2); }
+.msg-preview p { margin: var(--space-1) 0 0; color: var(--muted); }
+/* escolhas grandes (ex.: "Criar meu servidor" / "Entrar com convite") */
+.choice-grid { display: flex; flex-direction: column; gap: var(--space-2-5); }
+.choice {
+  display: grid; grid-template-columns: 48px 1fr; grid-template-rows: auto auto; column-gap: 14px; align-items: center; text-align: left;
+  padding: 14px var(--space-4); border: var(--border-w) solid var(--line-2); border-radius: var(--radius-lg); color: var(--text-strong); background: var(--bg-2);
+  transition: border-color var(--t-fast) var(--ease), background-color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease);
+}
+.choice svg { grid-row: span 2; color: var(--accent-text); }
+.choice:hover { background: var(--bg-3); border-color: var(--accent); }
+.choice:active { transform: translateY(1px); }
+
+/* ------------------------------------------------------------------ alertas (caixas de aviso dentro de telas e modais) */
+/* .info-box (informação) · .info-box.warn (atenção) · .info-box.danger e .warning-box (risco, ação irreversível) */
+.info-box, .warning-box { border: var(--border-w) solid; border-radius: var(--radius); padding: var(--space-3) 14px; font-size: var(--fs); line-height: var(--lh-text); }
+.info-box { background: var(--info-soft); border-color: color-mix(in srgb, var(--info) 38%, transparent); margin: var(--space-3) 0; }
+.info-box.warn { background: var(--warning-soft); border-color: var(--warning); }
+.info-box.danger, .warning-box { background: var(--danger-soft); border-color: color-mix(in srgb, var(--danger) 55%, transparent); }
+.warning-box { margin-bottom: 14px; }
+.warning-box ul { margin: var(--space-1-5) 0; padding-left: var(--space-5); }
+.info-box.warn.small, .info-box.small { font-size: var(--fs-sm); }
+
+/* ------------------------------------------------------------------ estados vazios */
+.empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--space-1-5); padding: var(--space-10) var(--space-6); color: var(--muted); animation: fade var(--t-slow) var(--ease); }
+.empty h3 { margin: var(--space-2-5) 0 0; color: var(--text-strong); font: var(--type-heading); letter-spacing: var(--ls-snug); }
+.empty p { margin: 0; max-width: 380px; line-height: 1.5; }
+.empty.small { padding: var(--space-6) var(--space-3); }
+.empty-art { width: 88px; height: 88px; border-radius: 28px; background: var(--accent-soft); color: var(--accent-text); display: flex; align-items: center; justify-content: center; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent); }
+
+/* ------------------------------------------------------------------ carregamento */
+/* Esqueleto: a forma do conteúdo que vai chegar, com um brilho passando. */
+.skeleton { position: relative; overflow: hidden; background: var(--bg-3); border-radius: var(--radius-sm); }
+.skeleton::after {
+  content: ""; position: absolute; inset: 0; transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, var(--shimmer), transparent);
+  animation: shimmer 1.4s infinite;
+}
+.sk-msg { display: grid; grid-template-columns: 72px 1fr; padding: var(--space-2) var(--space-4) var(--space-2) 0; }
+.sk-msg .sk-avatar { width: 40px; height: 40px; border-radius: 50%; justify-self: center; }
+.sk-lines { display: flex; flex-direction: column; gap: var(--space-2); padding-top: 3px; }
+.sk-line { height: 12px; border-radius: var(--radius-full); }
+.sk-member { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-1-5) var(--space-2); }
+.sk-member .sk-avatar { width: 32px; height: 32px; border-radius: 50%; flex: none; }
+.loading { color: var(--faint); text-align: center; padding: var(--space-4); font-size: var(--fs-sm); }
+
+/* ------------------------------------------------------------------ erro e confirmação em texto */
+.form-error { color: var(--danger-text); font-size: var(--fs-sm); }
+.form-error:not(:empty) { margin: var(--space-2) 0; }
+.form-error.ok { color: var(--success-text); }
+.error-text { color: var(--danger-text); }
+.ok-text { color: var(--success-text); }

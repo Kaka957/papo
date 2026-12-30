@@ -66,8 +66,14 @@ const fsVideo = (page) => page.evaluate(async () => {
   const cw = v.videoWidth * s; const ch = v.videoHeight * s; // área onde a imagem aparece
   let frames = 0;
   await new Promise((res) => { const t0 = performance.now(); const step = () => { frames++; if (performance.now() - t0 < 1000) v.requestVideoFrameCallback(step); else res(); }; v.requestVideoFrameCallback(step); setTimeout(res, 1500); });
-  // outros elementos por cima do vídeo (barra de ferramentas e nome podem aparecer; nada mais)
-  const others = [...fe.querySelectorAll('*')].filter((e) => e !== v && !e.closest('.tile-tools, .tile-label, .tile-badges') && e.getBoundingClientRect().width > r.width * 0.5 && e.getBoundingClientRect().height > r.height * 0.5 && getComputedStyle(e).visibility !== 'hidden' && getComputedStyle(e).opacity !== '0' && !e.contains(v));
+  // Camada de marcações do Friend-PC (Etapa 10): fica de propósito sobre a imagem, para as marcações aparecerem também em
+  // tela cheia. Só é aceita se estiver TRANSPARENTE (nenhum pixel pintado, já que ninguém marcou nada) e sem pegar cliques
+  // (nenhuma ferramenta ligada); senão conta como algo cobrindo a imagem.
+  const layer = fe.querySelector('.fpc-layer'); const lc = layer?.querySelector('canvas');
+  let layerClear = !!layer && getComputedStyle(layer).pointerEvents === 'none' && (!lc || getComputedStyle(lc).pointerEvents === 'none');
+  if (layerClear && lc?.width && lc.height) { const d = lc.getContext('2d').getImageData(0, 0, lc.width, lc.height).data; for (let i = 3; i < d.length; i += 4) if (d[i]) { layerClear = false; break; } }
+  // outros elementos por cima do vídeo (barra de ferramentas e nome podem aparecer; a camada transparente acima; nada mais)
+  const others = [...fe.querySelectorAll('*')].filter((e) => e !== v && !e.closest('.tile-tools, .tile-label, .tile-badges') && !(layerClear && e.closest('.fpc-layer')) && e.getBoundingClientRect().width > r.width * 0.5 && e.getBoundingClientRect().height > r.height * 0.5 && getComputedStyle(e).visibility !== 'hidden' && getComputedStyle(e).opacity !== '0' && !e.contains(v));
   return {
     box: [Math.round(r.width), Math.round(r.height)], screen: [innerWidth, innerHeight], video: [v.videoWidth, v.videoHeight],
     fit: cs.objectFit, pos: cs.objectPosition, filled: Math.max(cw / r.width, ch / r.height) > 0.995,

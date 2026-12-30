@@ -1,4 +1,5 @@
-// Amigos: lista, pedidos, bloqueios e busca de pessoas (tela inicial do Papo), com a coluna "Ativo agora".
+// Amigos: lista, pedidos, bloqueios e busca de pessoas (tela inicial do Papo), com a faixa "Acontecendo agora"
+// (o que os amigos estão jogando, ouvindo ou em qual chamada estão) no alto da lista.
 import { h, clear, icon } from './dom.js';
 import { S, putUser, emit, on, PRESENCE_LABEL, findChannel } from './state.js';
 import { GET, POST, PUT, DELETE } from './api.js';
@@ -10,7 +11,7 @@ export const F = {
 };
 let root = null; // contêiner atualmente na tela
 let listEl = null; // só a lista (redesenhada sem perder o que foi digitado na busca)
-let nowEl = null; // coluna "Ativo agora"
+let nowEl = null; // faixa "Acontecendo agora"
 
 export async function loadFriends() {
   const d = await GET('/api/friends');
@@ -37,7 +38,8 @@ export function onFriendUpdate({ userId, state, user }) {
   if (state === 'friend') F.friends.set(userId, u);
   else if (state === 'incoming') {
     F.incoming.set(userId, u);
-    toast(`${u.displayName} quer ser seu amigo.`);
+    // Aviso de pedido novo (Configurações > Notificações > Pedidos de amizade). O pedido aparece na lista do mesmo jeito.
+    if (S.me?.settings?.notifications?.friendRequests !== false && S.me?.presenceSetting !== 'dnd') toast(`${u.displayName} quer ser seu amigo.`);
   } else if (state === 'outgoing') F.outgoing.set(userId, u);
   emit('friends');
   refresh();
@@ -74,7 +76,7 @@ export async function blockUser(user) {
 }
 export const unblockUser = (id) => DELETE(`/api/blocks/${id}`).catch(toastError);
 
-async function confirmRemove(u) {
+export async function confirmRemove(u) {
   if (await confirmDialog({ title: 'Remover amigo', message: `Remover ${u.displayName} dos seus amigos? Vocês continuam podendo conversar se dividirem um servidor.`, confirmLabel: 'Remover amizade', danger: true })) removeFriend(u.id);
 }
 async function openDm(id) {
@@ -153,7 +155,8 @@ function friendRow(u) {
   ], subline(u));
 }
 
-const header = (text) => h('div', { class: 'friends-count', text });
+/** Cabeçalho de grupo: nome + contador em etiqueta (o mesmo desenho dos grupos de membros). */
+const header = (text, n = null) => h('div', { class: 'friends-count' }, h('span', { text }), n != null ? h('span', { class: 'members-count', text: String(n) }) : null);
 
 function filtered(list) {
   const q = norm(F.query.trim().replace(/^@/, ''));
@@ -171,7 +174,7 @@ function listFor(tab) {
         if (F.query) return [emptyState('Nenhum amigo encontrado', `Ninguém online com "${F.query}".`, 'search')];
         return [emptyState('Ninguém online agora', 'Quando seus amigos entrarem, eles aparecem aqui.', 'users')];
       }
-      out.push(header(`Online — ${list.length}`));
+      out.push(header('Online', list.length));
       for (const u of list) out.push(friendRow(u));
       return out;
     }
@@ -183,14 +186,14 @@ function listFor(tab) {
     for (const [key, title] of [['online', 'Online'], ['idle', 'Ausentes'], ['dnd', 'Não perturbe'], ['offline', 'Offline']]) {
       const g = all.filter((u) => presenceOf(u) === key);
       if (!g.length) continue;
-      out.push(header(`${title} — ${g.length}`));
+      out.push(header(title, g.length));
       for (const u of g) out.push(friendRow(u));
     }
   } else if (tab === 'pending') {
     const inc = filtered([...F.incoming.values()]);
     const outg = filtered([...F.outgoing.values()]);
     if (!inc.length && !outg.length) return [emptyState('Nenhum pedido pendente', 'Os pedidos de amizade enviados e recebidos aparecem aqui.', 'inbox')];
-    if (inc.length) out.push(header(`Recebidos — ${inc.length}`));
+    if (inc.length) out.push(header('Recebidos', inc.length));
     for (const u of inc) {
       out.push(row(u, [
         act('check', 'Aceitar', () => acceptFriend(u.id), { testid: 'friend-accept', cls: 'ok' }),
@@ -198,18 +201,18 @@ function listFor(tab) {
         act('more', 'Mais opções', (e) => { const r = e.currentTarget.getBoundingClientRect(); contextMenu(r.left - 160, r.bottom + 4, [{ label: 'Ver perfil', onClick: () => openProfile(u, e.target) }, 'sep', { label: 'Bloquear', danger: true, onClick: () => blockUser(u) }]); }),
       ], subline(u, 'Pedido de amizade recebido')));
     }
-    if (outg.length) out.push(header(`Enviados — ${outg.length}`));
+    if (outg.length) out.push(header('Enviados', outg.length));
     for (const u of outg) out.push(row(u, [act('x', 'Cancelar pedido', () => removeFriend(u.id), { cls: 'danger' })], h('span', { class: 'friend-sub', text: 'Pedido de amizade enviado' })));
   } else if (tab === 'blocked') {
     const list = filtered([...F.blocked.values()]);
     if (!list.length) return [emptyState(F.query ? 'Ninguém encontrado' : 'Você não bloqueou ninguém', F.query ? `Ninguém bloqueado com "${F.query}".` : 'Pessoas bloqueadas não conseguem te enviar mensagens, pedidos ou ligações.', 'shield')];
-    out.push(header(`Bloqueados — ${list.length}`));
+    out.push(header('Bloqueados', list.length));
     for (const u of list) out.push(row(u, [h('button', { class: 'btn secondary small', type: 'button', text: 'Desbloquear', on: { click: (e) => { e.stopPropagation(); unblockUser(u.id); } } })], h('span', { class: 'friend-sub', text: 'Bloqueado' })));
   }
   return out;
 }
 
-// ---------------------------------------------------------------- "Ativo agora"
+// ---------------------------------------------------------------- "Acontecendo agora"
 function inVoiceOf(uid) {
   for (const [cid, m] of S.voice) {
     if (!m.has(uid)) continue;
@@ -221,24 +224,25 @@ function inVoiceOf(uid) {
 function renderActiveNow() {
   if (!nowEl) return;
   clear(nowEl);
-  nowEl.append(h('h3', { class: 'active-now-title', text: 'Ativo agora' }));
+  nowEl.append(h('h3', { class: 'active-now-title', text: 'Acontecendo agora' }));
   const items = [...F.friends.values()]
     .filter((u) => presenceOf(u) !== 'offline')
     .map((u) => ({ u, a: u.activity, v: inVoiceOf(u.id) }))
     .filter((x) => x.a || x.v)
     .sort((a, b) => (b.a?.startedAt || 0) - (a.a?.startedAt || 0));
+  nowEl.classList.toggle('quiet', !items.length);
   if (!items.length) {
-    nowEl.append(h('div', { class: 'active-now-empty' },
-      h('strong', { text: 'Tudo tranquilo por aqui…' }),
-      h('p', { class: 'muted small', text: 'Quando um amigo estiver jogando, ouvindo música ou numa chamada de voz, aparece aqui.' })));
+    nowEl.append(h('p', { class: 'active-now-empty muted small', text: 'Nada rolando agora. Quando um amigo estiver jogando, ouvindo música ou numa chamada de voz, aparece aqui.' }));
     return;
   }
+  const grid = h('div', { class: 'active-now-list' });
+  nowEl.append(grid);
   for (const { u, a, v } of items) {
     const card = h('button', { class: 'now-card', type: 'button', on: { click: (e) => openProfile(u, e.currentTarget) } },
       h('div', { class: 'now-who' }, avatarEl(u, 32, { presence: true }), h('div', { class: 'now-name' }, h('strong', { class: 'ellipsis', text: u.displayName }), a ? h('span', { class: 'muted small ellipsis', text: a.app || '' }) : null)),
       a ? activityCard(a, { compact: true }) : null,
       v ? h('div', { class: 'now-voice' }, icon('speaker', 14), h('span', { class: 'ellipsis', text: `${v.channel.name} · ${v.server.name}` })) : null);
-    nowEl.append(card);
+    grid.append(card);
   }
 }
 
@@ -298,20 +302,56 @@ function renderList() {
   renderActiveNow();
 }
 
+// Abas de amigos: moram no cabeçalho do palco (título + abas numa barra só; no tablet e no celular, as abas
+// ficam numa segunda linha do mesmo cabeçalho e "Adicionar amigo" vai para a linha do título).
+let tabsEl = null;
+export function friendsTabs() {
+  if (!tabsEl) {
+    tabsEl = h('div', { class: 'friends-tabs', attrs: { role: 'tablist', 'aria-label': 'Amigos' } });
+    // Setas, Home e End andam entre as abas (padrão de abas do teclado).
+    tabsEl.addEventListener('keydown', (e) => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+      const tabs = [...tabsEl.querySelectorAll('[role="tab"]')].filter((t) => t.getClientRects().length);
+      const i = tabs.indexOf(document.activeElement);
+      if (i < 0) return;
+      e.preventDefault();
+      const j = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+      tabs[j].focus();
+    });
+  }
+  paintTabs();
+  return tabsEl;
+}
+function paintTabs() {
+  if (!tabsEl) return;
+  const hadFocus = tabsEl.contains(document.activeElement);
+  clear(tabsEl);
+  const pending = F.incoming.size;
+  // As quatro listas formam um controle segmentado (trilho com a aba aberta em relevo); "Adicionar amigo" fica à parte.
+  const tab = ([id, label]) => h('button', {
+    class: ['friends-tab', F.tab === id && 'active', id === 'add' && 'add'], type: 'button',
+    attrs: { role: 'tab', 'aria-selected': String(F.tab === id), tabindex: F.tab === id ? '0' : '-1', 'data-testid': 'tab-' + id },
+    on: { click: () => openFriendsTab(id) },
+  }, id === 'add' ? icon('userPlus', 16) : null, label, id === 'pending' && pending ? h('span', { class: 'badge inline', text: String(pending), attrs: { 'aria-label': `${pending} pedido(s)` } }) : null);
+  tabsEl.append(h('span', { class: 'friends-seg', attrs: { role: 'none' } }, ...TABS.filter(([id]) => id !== 'add').map(tab)), ...TABS.filter(([id]) => id === 'add').map(tab));
+  if (hadFocus) tabsEl.querySelector('.friends-tab.active')?.focus({ preventScroll: true });
+}
+/** Abre uma aba (também usado pelo botão "Adicionar amigo" do cabeçalho no tablet e no celular). */
+export function openFriendsTab(id) {
+  F.tab = id;
+  F.query = '';
+  render();
+  emit('friends-tab'); // o cabeçalho marca o botão "Adicionar amigo" quando essa aba está aberta
+}
+
 function render() {
+  paintTabs();
   if (!root) return;
   clear(root);
-  const pending = F.incoming.size;
-  // (o título "Amigos" fica no cabeçalho da página; aqui só as abas)
-  const tabs = h('div', { class: 'friends-tabs', attrs: { role: 'tablist', 'aria-label': 'Amigos' } },
-    ...TABS.map(([id, label]) => h('button', {
-      class: ['friends-tab', F.tab === id && 'active', id === 'add' && 'add'], type: 'button', attrs: { role: 'tab', 'aria-selected': String(F.tab === id), 'data-testid': 'tab-' + id },
-      on: { click: () => { F.tab = id; F.query = ''; render(); } },
-    }, label, id === 'pending' && pending ? h('span', { class: 'badge inline', text: String(pending) }) : null)));
-  nowEl = h('aside', { class: 'active-now', attrs: { 'aria-label': 'Ativo agora' } });
+  nowEl = h('section', { class: 'active-now', attrs: { 'aria-label': 'Acontecendo agora' } });
   if (F.tab === 'add') {
     listEl = null;
-    root.append(tabs, h('div', { class: 'friends-main' }, h('div', { class: 'friends-body' }, ...addTab()), nowEl));
+    root.append(h('div', { class: 'friends-main', attrs: { role: 'tabpanel', 'aria-label': 'Adicionar amigo' } }, h('div', { class: 'friends-body' }, ...addTab(), nowEl)));
     renderActiveNow();
     return;
   }
@@ -321,21 +361,22 @@ function render() {
   });
   search.addEventListener('input', () => { F.query = search.value; renderList(); });
   listEl = h('div', { class: 'friends-list' });
-  root.append(tabs, h('div', { class: 'friends-main' },
-    h('div', { class: 'friends-body' }, h('div', { class: 'friends-search-wrap' }, icon('search', 16), search), listEl), nowEl));
+  const label = TABS.find(([id]) => id === F.tab)?.[1] || 'Amigos';
+  root.append(h('div', { class: 'friends-main', attrs: { role: 'tabpanel', 'aria-label': label } },
+    h('div', { class: 'friends-body' }, nowEl, h('div', { class: 'friends-search-wrap' }, icon('search', 16), search), listEl)));
   renderList();
 }
 
 // Não redesenha a aba "Adicionar amigo" inteira: apagaria o que a pessoa está digitando.
 function refresh() {
-  if (!root?.isConnected) return;
-  if (F.tab === 'add') { renderActiveNow(); return; }
   // Atualiza o contador de pendentes nas abas sem recriar a busca.
-  const pendTab = root.querySelector('[data-testid="tab-pending"]');
+  const pendTab = tabsEl?.querySelector('[data-testid="tab-pending"]');
   if (pendTab) {
     pendTab.querySelector('.badge')?.remove();
-    if (F.incoming.size) pendTab.append(h('span', { class: 'badge inline', text: String(F.incoming.size) }));
+    if (F.incoming.size) pendTab.append(h('span', { class: 'badge inline', text: String(F.incoming.size), attrs: { 'aria-label': `${F.incoming.size} pedido(s)` } }));
   }
+  if (!root?.isConnected) return;
+  if (F.tab === 'add') { renderActiveNow(); return; }
   renderList();
 }
 on('people', refresh); // presença/atividade dos amigos mudou

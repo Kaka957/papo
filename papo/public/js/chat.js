@@ -1,15 +1,16 @@
 // Área de conversa: mensagens, composição, anexos, respostas, edição, reações e "digitando".
 import { h, icon, iconBtn, clear, fmtTime, fmtStamp, fmtFull, fmtLongDate, sameDay, fmtSize } from './dom.js';
-import { S, P, can, nameOf, userColor, findChannel, emit, putUser, memberOf } from './state.js';
+import { S, P, can, nameOf, userColor, findChannel, emit, on, putUser, memberOf, CHANNEL_PERM, canInChannel, canManageChannel } from './state.js';
 import { GET, POST, PATCH, PUT, DELETE, upload, fileUrl } from './api.js';
-import { avatarEl, contextMenu, toast, toastError, confirmDialog, lightbox, plusBadge, modal, promptDialog, skeletonMessages } from './ui.js';
+import { avatarEl, contextMenu, toast, toastError, confirmDialog, lightbox, plusBadge, modal, promptDialog, skeletonMessages, sheetMenus, closePopout, hasLayer } from './ui.js';
 import { renderFriendsHome } from './friends.js';
 import { renderContent, plainText, isEmojiOnly } from './markdown.js';
 import { openEmojiPicker, emojiNode, replaceShortcodes, quickReactions, rememberEmoji } from './emoji.js';
 import { openProfileCard } from './profile.js';
 import { openPins } from './panels.js';
 import { R } from './layout.js';
-import { openNewDm } from './serverSettings.js';
+import { openNewDm, openInvite, openEditChannel } from './serverSettings.js';
+import * as outbox from './outbox.js';
 
 const GROUP_MS = 7 * 60_000;
 let C = null; // estado da tela atual de conversa
@@ -26,6 +27,7 @@ function store(channelId) {
 
 // ===================================================================== abrir conversa
 export async function openChat(channelId, { messageId = null } = {}) {
+  C?.composer?.flushDraft?.(); // o que estava sendo escrito na conversa anterior fica como rascunho
   C?.resizeObs?.disconnect();
   clear(R.chat);
   pendingAtts.length = 0;
@@ -35,6 +37,7 @@ export async function openChat(channelId, { messageId = null } = {}) {
   if (channelId == null) {
     C = null;
     R.chat.append(homeWelcome());
+    kickRetry();
     return;
   }
   const found = findChannel(channelId);
@@ -43,7 +46,9 @@ export async function openChat(channelId, { messageId = null } = {}) {
   const rs = S.readStates.get(channelId);
   unreadMarker = rs && (S.lastMessageIds.get(channelId) || 0) > (rs.lastReadId || 0) ? rs.lastReadId || 0 : null;
 
-  const list = h('div', { class: 'messages', attrs: { role: 'log', 'aria-live': 'polite', 'aria-label': 'Mensagens' } });
+  // A lista recebe foco (Tab) e as setas andam entre as mensagens; Enter abre as ações da mensagem.
+  const list = h('div', { class: 'messages', attrs: { role: 'log', 'aria-live': 'polite', 'aria-label': 'Mensagens', tabindex: '0', 'data-testid': 'messages' } });
+  list.addEventListener('keydown', onListKey);
   const scroller = h('div', { class: 'scroller' }, list);
   const historyBar = h('div', { class: 'history-bar hidden' },
     h('span', { text: 'Você está vendo mensagens antigas' }),
@@ -53,7 +58,8 @@ export async function openChat(channelId, { messageId = null } = {}) {
   const composer = buildComposer(channel, server, dm);
   const wrap = h('div', { class: 'messages-wrap' }, historyBar, scroller, newBar);
   R.chat.append(wrap, typing, composer.el);
-  C = { channelId, channel, server, dm, list, scroller, historyBar, newBar, typing, composer, loadingOlder: false, stick: true };
+  C = { channelId, channel, server, dm, list, scroller, historyBar, newBar, typing, composer, loadingOlder: false, stick: true,
+    canSend: !!dm || canInChannel(channel, CHANNEL_PERM.SEND_MESSAGES) };
 
   scroller.addEventListener('scroll', onScroll);
   // Se a área do chat muda de tamanho (painel da chamada abre/fecha, imagem carrega,
@@ -84,12 +90,34 @@ export async function openChat(channelId, { messageId = null } = {}) {
     }
   }
   if (C?.channelId !== channelId) return;
+  mergeOutbox(channelId);
   renderList();
   if (messageId) highlight(messageId);
   else scrollToBottom();
   renderTyping();
   composer.focus();
   ackSoon();
+  kickRetry();
+}
+
+/**
+ * Junta à conversa as mensagens deste aparelho que o servidor ainda não confirmou (fila de envio). Sem isto, uma
+ * reconexão (que recarrega as conversas) ou recarregar a página fazia as mensagens pendentes ou com erro sumirem.
+ * As que o servidor já tem (o mesmo nonce na lista) saem da fila.
+ */
+function mergeOutbox(channelId) {
+  const st = store(channelId);
+  if (!st.loaded || st.history) return;
+  const local = new Set();
+  const confirmed = new Set();
+  for (const x of st.list) if (x.nonce) (x.pending || x.failed ? local : confirmed).add(x.nonce);
+  for (const e of outbox.entriesFor(channelId)) {
+    if (confirmed.has(e.nonce)) { outbox.remove(e.nonce); continue; }
+    if (local.has(e.nonce)) continue;
+    const m = outbox.toMessage(e);
+    if (inflight.has(e.nonce)) Object.assign(m, { failed: false, pending: true, error: null });
+    st.list.push(m);
+  }
 }
 
 function homeWelcome() {
@@ -155,7 +183,7 @@ function renderList() {
   for (const m of st.list) {
     if (!prev || !sameDay(prev.createdAt, m.createdAt)) C.list.append(h('div', { class: 'day-divider' }, h('span', { text: fmtLongDate(m.createdAt) })));
     if (!markerDone && unreadMarker != null && m.id > unreadMarker && m.author?.id !== S.me.id) {
-      C.list.append(h('div', { class: 'unread-divider' }, h('span', { text: 'Novas' })));
+      C.list.append(h('div', { class: 'unread-divider', attrs: { role: 'separator', 'aria-label': 'Novas mensagens' } }, h('span', { text: 'Novas mensagens' })));
       markerDone = true;
     }
     C.list.append(messageEl(m, isGrouped(prev, m) && !(markerDone && prev && prev.id <= unreadMarker)));
@@ -168,24 +196,34 @@ function channelWelcome() {
   const { channel, server, dm } = C;
   if (dm) {
     const u = dm.recipient ? S.users.get(dm.recipient.id) || dm.recipient : null;
-    return h('div', { class: 'channel-welcome' },
+    return h('div', { class: 'channel-welcome', attrs: { 'data-testid': 'welcome' } },
       avatarEl(u, 80),
       h('h2', { text: u ? u.displayName : 'Conta excluída' }),
-      u ? h('p', { class: 'muted' }, 'Este é o começo do seu histórico de mensagens diretas com ', h('strong', { text: '@' + u.username }), '.') : null);
+      u ? h('p', { class: 'muted' }, 'Aqui começa a sua conversa com ', h('strong', { text: '@' + u.username }), '. O que vocês mandarem fica guardado a partir daqui.') : null,
+      u ? h('div', { class: 'welcome-actions' },
+        h('button', { class: 'btn secondary small', type: 'button', on: { click: (e) => openProfileCard(u.id, e.currentTarget, null) } }, icon('info', 16), h('span', { text: 'Ver perfil' }))) : null);
   }
   const isSystem = server?.systemChannelId === channel.id;
-  return h('div', { class: 'channel-welcome' },
-    h('div', { class: 'welcome-icon' }, icon('hash', 44)),
-    h('h2', { text: `Bem-vindo(a) a #${channel.name}!` }),
-    h('p', { class: 'muted', text: isSystem && server.description ? server.description : `Este é o começo do canal #${channel.name}.` }));
+  // Atalhos só para quem pode usar (convidar / editar o canal); o servidor confere de novo ao salvar.
+  const invite = server && can(server.id, P.CREATE_INVITE);
+  const edit = server && canManageChannel(server.id, channel);
+  return h('div', { class: 'channel-welcome', attrs: { 'data-testid': 'welcome' } },
+    h('div', { class: 'welcome-icon' }, icon('hash', 44), channel.private ? h('span', { class: 'welcome-lock' }, icon('lock', 16)) : null),
+    h('p', { class: 'welcome-eyebrow', text: channel.private ? 'Canal privado' : 'Canal de texto' }),
+    h('h2', { text: `Aqui começa o #${channel.name}` }),
+    h('p', { class: 'muted', text: isSystem && server.description ? server.description : channel.private ? 'Este canal privado só aparece para quem foi liberado. Tudo fica guardado a partir desta linha.' : 'Tudo o que for conversado aqui fica guardado a partir desta linha. Que tal puxar o primeiro assunto?' }),
+    invite || edit ? h('div', { class: 'welcome-actions' },
+      invite ? h('button', { class: 'btn secondary small', type: 'button', attrs: { 'data-testid': 'welcome-invite' }, on: { click: () => openInvite(server) } }, icon('userPlus', 16), h('span', { text: 'Convidar pessoas' })) : null,
+      edit ? h('button', { class: 'btn secondary small', type: 'button', attrs: { 'data-testid': 'welcome-edit' }, on: { click: () => openEditChannel(server, channel) } }, icon('gear', 16), h('span', { text: 'Editar canal' })) : null) : null);
 }
 
+// Avisos de entrada (um por mensagem, sempre o mesmo para a mesma mensagem): voz do PAPO, sem gíria pesada.
 const JOIN_PHRASES = [
-  (n) => [n, ' chegou. Diga oi!'],
-  (n) => ['Que bom te ver, ', n, '!'],
-  (n) => [n, ' entrou no servidor.'],
-  (n) => ['Abram espaço: ', n, ' está aqui!'],
   (n) => [n, ' acabou de puxar uma cadeira.'],
+  (n) => [n, ' chegou na roda.'],
+  (n) => [n, ' entrou no papo.'],
+  (n) => ['Tem gente nova por aqui: ', n, '.'],
+  (n) => [n, ' já está na conversa.'],
 ];
 
 function nameNode(user, serverId) {
@@ -207,13 +245,15 @@ function messageEl(m, grouped) {
         ' neste canal. ', h('button', { class: 'link', type: 'button', text: 'Ver todas as mensagens fixadas.', on: { click: (e) => openPins(C.channelId, e.currentTarget) } })]
       : JOIN_PHRASES[m.id % JOIN_PHRASES.length](who);
     return h('div', { class: 'msg system', dataset: { id: m.id } },
-      h('div', { class: 'msg-gutter' }, icon(m.type === 1 ? 'pin' : 'chevronRight', 16, m.type === 2 ? 'green' : '')),
+      h('div', { class: 'msg-gutter' }, h('span', { class: ['sys-chip', m.type === 2 && 'join'], attrs: { 'aria-hidden': 'true' } }, icon(m.type === 1 ? 'pin' : 'userPlus', 14))),
       h('div', { class: 'msg-body' }, h('div', { class: 'msg-content' }, content, h('span', { class: 'msg-time', text: fmtStamp(m.createdAt), attrs: { title: fmtFull(m.createdAt) } }))));
   }
   const mentioned = m.mentions?.includes(S.me.id);
+  const own = m.author?.id === S.me.id;
   const el = h('div', {
-    class: ['msg', grouped && 'grouped', mentioned && 'mentioned', m.pending && 'pending', m.failed && 'failed', m.fresh && 'msg-new'],
-    dataset: { id: m.id }, attrs: { 'data-testid': 'msg', 'aria-busy': m.pending ? 'true' : null },
+    class: ['msg', grouped && 'grouped', mentioned && 'mentioned', own && 'own', m.pinned && 'pinned', m.pending && 'pending', m.failed && 'failed', m.fresh && 'msg-new'],
+    dataset: { id: m.id },
+    attrs: { 'data-testid': 'msg', 'aria-busy': m.pending ? 'true' : null, role: 'article', 'aria-label': `${m.author ? nameOf(m.author.id, serverId) : 'Usuário'}, ${fmtFull(m.createdAt)}${m.pinned ? ', fixada' : ''}` },
   });
   if (m.replyTo) el.append(replyRef(m.replyTo, serverId));
   if (grouped) el.append(h('div', { class: 'msg-gutter' }, h('span', { class: 'msg-time-hover', text: fmtTime(m.createdAt), attrs: { title: fmtFull(m.createdAt) } })));
@@ -242,15 +282,45 @@ function messageEl(m, grouped) {
   el.addEventListener('contextmenu', (e) => {
     if (e.target.closest('a, img, video, audio') || m.pending || m.failed) return;
     e.preventDefault();
-    contextMenu(e.clientX, e.clientY, messageMenu(m));
+    // Menu aberto pelo teclado (tecla de menu ou Shift+F10) vem sem coordenadas: abre junto da mensagem.
+    const r = el.getBoundingClientRect();
+    const kb = !e.clientX && !e.clientY;
+    openMessageMenu(m, kb ? r.left + 56 : e.clientX, kb ? r.top + 20 : e.clientY);
   });
   return el;
+}
+
+// ---------------------------------------------------------------- teclado na lista de mensagens
+function onListKey(e) {
+  if (!C || e.defaultPrevented) return;
+  const cur = e.target.closest?.('.msg');
+  // Só quando o foco está na própria lista ou numa mensagem (não nos botões e links dentro dela).
+  if (e.target !== C.list && e.target !== cur) return;
+  const items = [...C.list.querySelectorAll(':scope > .msg')];
+  if (!items.length) return;
+  let next = null;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    const i = cur ? items.indexOf(cur) : e.key === 'ArrowUp' ? items.length : -1;
+    next = items[Math.max(0, Math.min(items.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))];
+  } else if (e.key === 'Home') next = items[0];
+  else if (e.key === 'End') next = items[items.length - 1];
+  else if (cur && e.key === 'Enter') {
+    e.preventDefault();
+    const r = cur.getBoundingClientRect();
+    cur.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 56, clientY: r.top + 20 }));
+    return;
+  } else if (cur && e.key === 'Escape' && !hasLayer()) { e.preventDefault(); C.composer.focus(); return; }
+  if (!next) return;
+  e.preventDefault();
+  next.tabIndex = -1;
+  next.focus();
 }
 
 function contentEl(m, serverId) {
   const wrap = h('div', { class: ['msg-content', isEmojiOnly(m.content, m.flags) && 'jumbo'] });
   if (m.content) wrap.append(renderContent(m.content, { flags: m.flags, serverId, onMention: (uid, node) => openProfileCard(uid, node, serverId) }));
   if (m.editedAt) wrap.append(h('span', { class: 'edited', text: ' (editado)', attrs: { title: fmtFull(m.editedAt) } }));
+  if (m.pinned) wrap.append(' ', h('span', { class: 'msg-pin', attrs: { 'data-testid': 'msg-pinned', 'data-tip': 'Mensagem fixada neste canal' } }, icon('pin', 12), h('span', { text: 'fixada' })));
   return wrap;
 }
 
@@ -272,7 +342,11 @@ function failedBar(m) {
 
 function replyRef(ref, serverId) {
   if (ref.deleted || !ref.author) return h('div', { class: 'msg-reply deleted' }, h('span', { class: 'reply-spine' }), h('em', { text: 'A mensagem original foi apagada.' }));
-  return h('div', { class: 'msg-reply', on: { click: () => jumpTo(C.channelId, ref.id) } },
+  // Botão de verdade (teclado e leitor de tela): leva até a mensagem respondida.
+  return h('button', {
+    class: 'msg-reply', type: 'button', attrs: { 'aria-label': `Ir para a mensagem de ${nameOf(ref.author.id, serverId)} que foi respondida` },
+    on: { click: () => jumpTo(C.channelId, ref.id) },
+  },
     h('span', { class: 'reply-spine' }),
     avatarEl(ref.author, 16),
     h('span', { class: 'reply-name', text: '@' + nameOf(ref.author.id, serverId), style: { color: userColor(ref.author.id) } }),
@@ -372,28 +446,41 @@ function actionsEl(m) {
     iconBtn('smile', 'Adicionar reação', (e) => openEmojiPicker(e.currentTarget, (v) => toggleReaction(m, v, true), { placement: 'left' }), { size: 18 }),
     iconBtn('reply', 'Responder', () => startReply(m), { size: 18 }),
     own ? iconBtn('edit', 'Editar', () => startEdit(m.id), { size: 18 }) : null,
-    iconBtn('more', 'Mais', (e) => { const r = e.currentTarget.getBoundingClientRect(); contextMenu(r.left - 150, r.bottom, messageMenu(m)); }, { size: 18 }));
+    iconBtn('more', 'Mais', (e) => { const r = e.currentTarget.getBoundingClientRect(); openMessageMenu(m, r.left - 150, r.bottom); }, { size: 18 }));
 }
 
 function canManageMessages() {
   return C.server ? can(C.server.id, P.MANAGE_MESSAGES) : false;
 }
 
+// Só as ações que a pessoa pode usar (o servidor confere de novo cada uma): responder e reagir primeiro,
+// depois as de quem escreveu ou modera, as destrutivas por último.
 function messageMenu(m) {
   const own = m.author?.id === S.me.id;
   const canPin = C.dm ? true : canManageMessages();
   const canDelete = own || canManageMessages();
   return [
-    { label: 'Adicionar reação', icon: 'smile', onClick: () => { const el = C.list.querySelector(`[data-id="${m.id}"] .msg-actions`); openEmojiPicker(el || C.composer.el, (v) => toggleReaction(m, v, true), { placement: 'left' }); } },
-    own && { label: 'Editar mensagem', icon: 'edit', onClick: () => startEdit(m.id) },
     { label: 'Responder', icon: 'reply', onClick: () => startReply(m) },
-    canPin && { label: m.pinned ? 'Desafixar mensagem' : 'Fixar mensagem', icon: 'pin', onClick: () => togglePin(m) },
+    { label: 'Adicionar reação', icon: 'smile', onClick: () => { const el = C.list.querySelector(`[data-id="${m.id}"] .msg-actions`); openEmojiPicker(el?.getClientRects().length ? el : C.composer.el, (v) => toggleReaction(m, v, true), { placement: 'left' }); } },
     m.content && { label: 'Copiar texto', icon: 'copy', onClick: () => navigator.clipboard?.writeText(plainText(m.content, C.server?.id)).then(() => toast('Texto copiado.')) },
+    own && { label: 'Editar mensagem', icon: 'edit', onClick: () => startEdit(m.id) },
+    canPin && { label: m.pinned ? 'Desafixar mensagem' : 'Fixar mensagem', icon: 'pin', onClick: () => togglePin(m) },
     'sep',
     !own && { label: 'Denunciar mensagem', icon: 'flag', onClick: () => reportMessage(m) },
     canDelete && { label: 'Apagar mensagem', icon: 'trash', danger: true, onClick: () => deleteMessage(m) },
-    { label: 'Copiar ID da mensagem', onClick: () => navigator.clipboard?.writeText(String(m.id)) },
+    'sep',
+    { label: 'Copiar ID da mensagem', icon: 'hash', onClick: () => navigator.clipboard?.writeText(String(m.id)) },
   ];
+}
+
+/** Menu da mensagem; no celular (folha que sobe do pé) traz as reações rápidas no topo. */
+function openMessageMenu(m, x, y) {
+  const head = sheetMenus() ? h('div', { class: 'sheet-reactions', attrs: { role: 'group', 'aria-label': 'Reações rápidas' } },
+    quickReactions().map((v) => h('button', {
+      class: 'sheet-react', type: 'button', attrs: { 'aria-label': 'Reagir com ' + (v.startsWith('px:') ? ':' + v.slice(3) + ':' : v), 'data-testid': 'sheet-react' },
+      on: { click: () => { closePopout(); rememberEmoji(v); toggleReaction(m, v); } },
+    }, emojiNode(v)))) : null;
+  contextMenu(x, y, messageMenu(m), { title: m.author ? `Mensagem de ${nameOf(m.author.id, C.server?.id)}` : 'Mensagem', head });
 }
 
 // ===================================================================== ações de mensagem
@@ -424,10 +511,13 @@ async function deleteMessage(m) {
 async function reportMessage(m) {
   const reason = await promptDialog({
     title: 'Denunciar mensagem', label: 'O que há de errado com esta mensagem?', maxLength: 1000, confirmLabel: 'Enviar denúncia',
-    help: 'A denúncia vai para a administração do Papo, junto com uma cópia da mensagem.',
+    help: 'Vai para a equipe de moderação do Papo, com uma cópia da mensagem. Quem escreveu não sabe quem denunciou. Acompanhe em Configurações › Privacidade e segurança.',
   });
   if (reason == null) return;
-  try { await POST(`/api/messages/${m.id}/report`, { reason }); toast('Denúncia enviada. Obrigado.'); } catch (e) { toastError(e); }
+  try {
+    const r = await POST(`/api/messages/${m.id}/report`, { reason });
+    toast(r?.already ? 'Você já denunciou esta mensagem: ela já está com a equipe de moderação.' : 'Denúncia enviada. Obrigado.');
+  } catch (e) { toastError(e); }
 }
 
 function startReply(m) {
@@ -489,27 +579,42 @@ function autosize(ta) {
 
 function buildComposer(channel, server, dm) {
   const placeholder = dm
-    ? `Conversar com @${dm.recipient?.displayName || 'conta excluída'}`
-    : `Conversar em #${channel.name}`;
+    ? `Escreva para ${dm.recipient?.displayName || 'conta excluída'}`
+    : `Escreva em #${channel.name}`;
   const ta = h('textarea', { class: 'composer-input', rows: 1, placeholder, maxLength: 8000, attrs: { 'aria-label': placeholder, 'data-testid': 'composer' } });
   const fileInput = h('input', { type: 'file', multiple: true, class: 'hidden', attrs: { 'aria-hidden': 'true', tabindex: '-1' } });
   const replyBar = h('div', { class: 'reply-bar hidden' });
   const attList = h('div', { class: 'att-pending hidden' });
   const counter = h('span', { class: 'char-count hidden' });
-  const suggest = h('div', { class: 'suggest hidden', attrs: { role: 'listbox' } });
-  const disabled = dm && !dm.recipient;
-  if (disabled) { ta.disabled = true; ta.placeholder = 'Esta conta foi excluída.'; }
+  const suggestId = 'suggest-' + channel.id;
+  const suggest = h('div', { class: 'suggest hidden', id: suggestId, attrs: { role: 'listbox', 'aria-label': 'Sugestões de menção' } });
+  // Sem "Enviar mensagens" neste canal (regra do canal): a caixa fica desligada e diz por quê.
+  const noSend = !dm && !canInChannel(channel, CHANNEL_PERM.SEND_MESSAGES);
+  const disabled = (dm && !dm.recipient) || noSend;
+  if (dm && !dm.recipient) { ta.disabled = true; ta.placeholder = 'Esta conta foi excluída.'; }
+  else if (noSend) { ta.disabled = true; ta.placeholder = 'Você não tem permissão para enviar mensagens neste canal.'; ta.setAttribute('aria-label', ta.placeholder); }
+  if (!disabled) ta.setAttribute('aria-autocomplete', 'list');
+  // Rascunho: o texto que ficou no campo desta conversa (trocar de canal ou recarregar não apaga).
+  if (!disabled) ta.value = outbox.getDraft(channel.id);
+  let draftTimer = 0;
+  const saveDraft = () => { clearTimeout(draftTimer); draftTimer = 0; if (!disabled) outbox.setDraft(channel.id, ta.value); };
 
   const sendBtn = iconBtn('send', 'Enviar (Enter)', () => send(), { size: 20, cls: 'send-btn' });
   sendBtn.setAttribute('data-testid', 'send-button');
-  const box = h('div', { class: 'composer' },
-    iconBtn('plusCircle', 'Enviar arquivo', () => fileInput.click(), { size: 22, cls: 'attach-btn' }),
+  // Sem poder escrever: um cadeado no lugar dos botões (que não fariam nada) e o motivo no próprio campo.
+  const box = h('div', { class: ['composer', disabled && 'readonly'] },
+    disabled
+      ? h('span', { class: 'composer-lock', attrs: { 'aria-hidden': 'true', 'data-testid': 'composer-lock' } }, icon('lock', 18))
+      : iconBtn('plusCircle', 'Enviar arquivo', () => fileInput.click(), { size: 22, cls: 'attach-btn' }),
     ta,
-    iconBtn('smile', 'Emoji', (e) => openEmojiPicker(e.currentTarget, (v) => insertAtCaret(ta, v.startsWith('px:') ? `:${v.slice(3)}: ` : v)), { size: 22, cls: 'emoji-btn' }),
-    sendBtn);
+    disabled ? null : iconBtn('smile', 'Emoji', (e) => openEmojiPicker(e.currentTarget, (v) => insertAtCaret(ta, v.startsWith('px:') ? `:${v.slice(3)}: ` : v)), { size: 22, cls: 'emoji-btn' }),
+    disabled ? null : sendBtn);
   // O botão de enviar aparece quando há algo para enviar (no celular, sempre: lá o Enter quebra linha).
   const syncSend = () => box.classList.toggle('has-content', !!ta.value.trim() || pendingAtts.some((a) => !a.error));
-  const el = h('div', { class: 'composer-wrap' }, suggest, replyBar, attList, box, counter, fileInput);
+  // Moldura única: resposta, anexos e campo ficam dentro do mesmo contorno (com divisórias finas entre eles),
+  // que ganha o anel azul quando o campo está em foco.
+  const frame = h('div', { class: ['composer-frame', disabled && 'readonly'], attrs: { 'data-testid': 'composer-frame' } }, replyBar, attList, box);
+  const el = h('div', { class: 'composer-wrap' }, suggest, frame, counter, fileInput);
 
   fileInput.addEventListener('change', () => { addFiles([...fileInput.files]); fileInput.value = ''; });
   ta.addEventListener('paste', (e) => {
@@ -535,20 +640,30 @@ function buildComposer(channel, server, dm) {
       .sort((a, b) => (a.username.startsWith(q) ? 0 : 1) - (b.username.startsWith(q) ? 0 : 1) || a.username.localeCompare(b.username))
       .slice(0, 8);
   }
+  function setSuggestOpen(open) {
+    suggest.classList.toggle('hidden', !open);
+    if (disabled) return;
+    ta.setAttribute('aria-expanded', String(open));
+    if (open) ta.setAttribute('aria-controls', suggestId); else ta.removeAttribute('aria-controls');
+    if (!open) ta.removeAttribute('aria-activedescendant');
+  }
   function renderSuggest() {
     const mq = mentionQuery();
     sugg = mq ? candidates(mq.q) : [];
     clear(suggest);
-    suggest.classList.toggle('hidden', !sugg.length);
+    setSuggestOpen(!!sugg.length);
     if (!sugg.length) return;
     suggIdx = Math.min(suggIdx, sugg.length - 1);
-    suggest.append(h('div', { class: 'suggest-title', text: 'Membros' }));
+    suggest.append(h('div', { class: 'suggest-title', text: 'Membros', attrs: { 'aria-hidden': 'true' } }));
     sugg.forEach((u, i) => {
       suggest.append(h('button', {
-        class: ['suggest-item', i === suggIdx && 'active'], type: 'button', attrs: { role: 'option' },
+        class: ['suggest-item', i === suggIdx && 'active'], type: 'button', id: `${suggestId}-${i}`,
+        attrs: { role: 'option', 'aria-selected': String(i === suggIdx), tabindex: '-1' },
         on: { mousedown: (e) => { e.preventDefault(); applySuggest(i); } },
-      }, avatarEl(u, 24), h('span', { text: nameOf(u.id, server?.id) }), h('span', { class: 'muted', text: '@' + u.username })));
+      }, avatarEl(u, 24), h('span', { class: 'suggest-name', text: nameOf(u.id, server?.id) }), h('span', { class: 'muted suggest-user', text: '@' + u.username })));
     });
+    // O leitor de tela anuncia a sugestão escolhida pelas setas sem tirar o foco do campo.
+    ta.setAttribute('aria-activedescendant', `${suggestId}-${suggIdx}`);
   }
   function applySuggest(i) {
     const mq = mentionQuery();
@@ -558,7 +673,7 @@ function buildComposer(channel, server, dm) {
     const caret = mq.start + u.username.length + 2;
     ta.setSelectionRange(caret, caret);
     sugg = [];
-    suggest.classList.add('hidden');
+    setSuggestOpen(false);
     autosize(ta);
   }
 
@@ -567,6 +682,8 @@ function buildComposer(channel, server, dm) {
     renderSuggest();
     updateCounter();
     syncSend();
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(saveDraft, 400);
     if (ta.value.trim() && Date.now() - lastTypingSent > 6000) {
       lastTypingSent = Date.now();
       POST(`/api/channels/${channel.id}/typing`).catch(() => {});
@@ -577,7 +694,7 @@ function buildComposer(channel, server, dm) {
       if (e.key === 'ArrowDown') { e.preventDefault(); suggIdx = (suggIdx + 1) % sugg.length; renderSuggest(); return; }
       if (e.key === 'ArrowUp') { e.preventDefault(); suggIdx = (suggIdx - 1 + sugg.length) % sugg.length; renderSuggest(); return; }
       if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); applySuggest(suggIdx); return; }
-      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); sugg = []; suggest.classList.add('hidden'); return; }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); sugg = []; setSuggestOpen(false); return; }
     }
     // No celular o Enter quebra a linha (o teclado não tem Shift); para enviar há o botão.
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !matchMedia('(pointer: coarse)').matches) { e.preventDefault(); send(); return; }
@@ -585,11 +702,11 @@ function buildComposer(channel, server, dm) {
     // Esc com o campo vazio: marca o canal como lido e volta para as mensagens mais novas.
     if (e.key === 'Escape' && !ta.value) { e.preventDefault(); markChannelRead(); return; }
     if (e.key === 'ArrowUp' && !ta.value) {
-      const mine = [...store(channel.id).list].reverse().find((m) => m.author?.id === S.me.id && m.type === 0 && !m.pending);
+      const mine = [...store(channel.id).list].reverse().find((m) => m.author?.id === S.me.id && m.type === 0 && !m.pending && !m.failed);
       if (mine) { e.preventDefault(); startEdit(mine.id); }
     }
   });
-  ta.addEventListener('blur', () => setTimeout(() => suggest.classList.add('hidden'), 150));
+  ta.addEventListener('blur', () => setTimeout(() => setSuggestOpen(false), 150));
 
   function updateCounter() {
     const max = S.limits.maxMessage;
@@ -602,7 +719,7 @@ function buildComposer(channel, server, dm) {
   function renderReply() {
     clear(replyBar);
     replyBar.classList.toggle('hidden', !replyTo);
-    box.classList.toggle('with-reply', !!replyTo);
+    frame.classList.toggle('with-reply', !!replyTo);
     if (!replyTo) return;
     const m = replyTo.message;
     const own = m.author?.id === S.me.id;
@@ -612,11 +729,15 @@ function buildComposer(channel, server, dm) {
       h('span', { class: 'reply-who' }, 'Respondendo a ', h('strong', { text: nameOf(m.author?.id, server?.id) })),
       snippet ? h('span', { class: 'reply-snippet', text: snippet }) : null,
       h('span', { class: 'spacer' }),
+      // Liga/desliga a notificação para quem escreveu a mensagem respondida (botão com estado: aria-pressed).
       own ? null : h('button', {
-        class: ['link', 'mention-toggle', replyTo.mention ? 'on' : 'off'], type: 'button',
-        attrs: { 'data-tip': replyTo.mention ? 'Clique para não notificar o autor' : 'Clique para notificar o autor' },
-        on: { click: () => { replyTo.mention = !replyTo.mention; renderReply(); } },
-      }, icon('at', 14), replyTo.mention ? ' LIGADO' : ' DESLIGADO'),
+        class: ['mention-toggle', replyTo.mention ? 'on' : 'off'], type: 'button',
+        attrs: {
+          'aria-pressed': String(replyTo.mention), 'data-testid': 'reply-mention',
+          'data-tip': replyTo.mention ? 'O autor será notificado. Clique para não notificar.' : 'O autor não será notificado. Clique para notificar.',
+        },
+        on: { click: () => { replyTo.mention = !replyTo.mention; renderReply(); replyBar.querySelector('.mention-toggle')?.focus(); } },
+      }, icon('at', 14), h('span', { text: replyTo.mention ? 'Notificar' : 'Sem notificar' })),
       iconBtn('x', 'Cancelar resposta', () => { replyTo = null; renderReply(); }, { size: 16, cls: 'tiny' }));
   }
 
@@ -692,6 +813,9 @@ function buildComposer(channel, server, dm) {
       payload: { content: text, attachments: ready.map((a) => a.id), replyTo: rt?.message.id ?? null, mentionReply: rt ? rt.mention : undefined },
     };
     ta.value = '';
+    clearTimeout(draftTimer);
+    draftTimer = 0;
+    outbox.clearDraft(channel.id);
     autosize(ta);
     updateCounter();
     replyTo = null;
@@ -699,8 +823,12 @@ function buildComposer(channel, server, dm) {
     for (const a of ready) { pendingAtts.splice(pendingAtts.indexOf(a), 1); if (a.preview) URL.revokeObjectURL(a.preview); }
     renderAtts();
     addMessageLocal(pending);
+    outbox.add(pending); // fica guardada neste aparelho até o servidor confirmar
     await deliver(pending);
   }
+
+  // Rascunho restaurado: ajusta a altura, o contador e o botão de enviar quando o campo já está na tela.
+  if (ta.value) requestAnimationFrame(() => { autosize(ta); updateCounter(); syncSend(); });
 
   return {
     el,
@@ -708,8 +836,26 @@ function buildComposer(channel, server, dm) {
     renderReply,
     addFiles,
     input: ta,
+    flushDraft: () => { if (draftTimer) saveDraft(); },
   };
 }
+
+// Fechar ou recarregar a página no meio da digitação: o rascunho é gravado na hora.
+addEventListener('pagehide', () => C?.composer?.flushDraft?.());
+
+// "Enviar mensagens" foi liberado ou negado no canal aberto (regra do canal ou cargo mudou): refaz a caixa de texto.
+on('server-structure', (sid) => {
+  if (!C || C.dm || C.server?.id !== sid) return;
+  const ch = findChannel(C.channelId)?.channel;
+  if (!ch) return;
+  const canSend = canInChannel(ch, CHANNEL_PERM.SEND_MESSAGES);
+  if (canSend === C.canSend) return;
+  C.composer.flushDraft(); // o texto digitado volta na caixa nova (rascunho)
+  const fresh = buildComposer(ch, C.server, null);
+  C.composer.el.replaceWith(fresh.el);
+  C.composer = fresh;
+  C.canSend = canSend;
+});
 
 function insertAtCaret(ta, text) {
   const s = ta.selectionStart ?? ta.value.length;
@@ -721,22 +867,34 @@ function insertAtCaret(ta, text) {
 }
 
 // ===================================================================== envio, erro e "tentar de novo"
+// Mensagens saindo agora (nonce): a mesma mensagem nunca é enviada duas vezes ao mesmo tempo (clique em "Tentar de
+// novo" durante a nova tentativa automática, por exemplo). E mesmo que fosse, o servidor reconhece o nonce.
+const inflight = new Set();
+
 /** Envia ao servidor uma mensagem que já está na tela (pendente). Se falhar, ela fica marcada com o motivo. */
 async function deliver(m) {
+  if (inflight.has(m.nonce)) return;
+  inflight.add(m.nonce);
+  outbox.sending(m.nonce);
   try {
     const { message } = await POST(`/api/channels/${m.channelId}/messages`, { ...m.payload, nonce: m.nonce });
+    outbox.remove(m.nonce);
     receiveMessage(message);
   } catch (e) {
-    const cur = store(m.channelId).list.find((x) => x.nonce === m.nonce && (x.pending || x.failed));
-    if (!cur) return; // a mensagem já chegou pelo tempo real (a resposta é que se perdeu)
+    outbox.fail(m.nonce, e.message, e.status);
+    const cur = S.messages.get(m.channelId)?.list.find((x) => x.nonce === m.nonce && (x.pending || x.failed));
+    if (!cur) return; // a mensagem já chegou pelo tempo real (a resposta é que se perdeu), ou a conversa não está carregada
     cur.pending = false;
     cur.failed = true;
     cur.error = e.message;
     rerenderMessage(cur);
+  } finally {
+    inflight.delete(m.nonce);
   }
 }
 
 function retrySend(m) {
+  if (inflight.has(m.nonce)) return;
   m.failed = false;
   m.pending = true;
   m.error = null;
@@ -744,7 +902,35 @@ function retrySend(m) {
   deliver(m);
 }
 
+/**
+ * A conexão voltou (ou o app abriu): manda de novo, uma de cada vez e na ordem, o que falhou por rede ou servidor.
+ * Para na primeira que falhar sem conexão (não adianta insistir nas outras). Recusas do servidor esperam a pessoa.
+ */
+let retrying = false;
+export async function retryQueued() {
+  if (retrying || !S.me) return;
+  retrying = true;
+  try {
+    for (const e of outbox.retryable()) {
+      if (!outbox.has(e.nonce) || inflight.has(e.nonce)) continue;
+      if (!findChannel(e.channelId)) { outbox.remove(e.nonce); continue; } // a conversa não existe mais (ou perdeu o acesso)
+      let m = S.messages.get(e.channelId)?.list.find((x) => x.nonce === e.nonce && (x.pending || x.failed));
+      if (m) { Object.assign(m, { failed: false, pending: true, error: null }); rerenderMessage(m); } else m = outbox.toMessage(e);
+      await deliver(m);
+      if (outbox.has(e.nonce) && outbox.retryable().some((x) => x.nonce === e.nonce && x.status === 0)) break;
+    }
+  } finally {
+    retrying = false;
+  }
+}
+// Primeira conversa aberta depois de carregar o app: hora de mandar o que ficou da visita anterior.
+let startupRetry = false;
+function kickRetry() { if (!startupRetry) { startupRetry = true; retryQueued(); } }
+// Reconectou (depois de recarregar as conversas): tenta de novo o que falhou enquanto estava sem conexão.
+on('rt-connected', () => { if (startupRetry) retryQueued(); });
+
 function dropLocal(m) {
+  outbox.remove(m.nonce);
   const st = store(m.channelId);
   st.list = st.list.filter((x) => x !== m);
   if (C?.channelId === m.channelId) C.list.querySelector(`[data-id="${m.id}"]`)?.remove();
@@ -795,6 +981,9 @@ export const SHORTCUTS = [
     [['↑'], 'Com o campo vazio: editar sua última mensagem'],
     [['Esc'], 'Cancelar resposta ou edição; com o campo vazio, marcar o canal como lido'],
     [['@'], 'Mencionar alguém (↑ ↓ e Enter escolhem)'],
+    [['↑', '↓'], 'Na lista de mensagens (chegue nela pelo Tab): andar entre as mensagens'],
+    [['Enter'], 'Numa mensagem selecionada: abrir as ações (responder, reagir, copiar…)'],
+    [['Esc'], 'Numa mensagem selecionada: voltar para o campo de mensagem'],
   ]],
   ['Chamadas', [
     [['Ctrl', 'Shift', 'M'], 'Ativar/silenciar o microfone (durante a chamada)'],
@@ -813,17 +1002,21 @@ export function openShortcuts() {
   modal({ title: 'Atalhos de teclado', cls: 'shortcuts-modal', body: shortcutsList(), actions: [{ label: 'Fechar', kind: 'primary' }] });
 }
 
+// A área do chat (R.chat) é a mesma o tempo todo: os ouvintes de arrastar e soltar entram UMA vez. Antes (até a Etapa 11)
+// entravam de novo a cada conversa aberta: acumulavam e, depois de trocar de conversa N vezes, um arquivo solto virava N anexos.
+let drop = null;
 function setupDrop(area) {
-  let depth = 0;
+  if (drop?.area === area) { drop.depth = 0; drop.overlay.classList.add('hidden'); area.append(drop.overlay); return; }
   const overlay = h('div', { class: 'drop-overlay hidden' }, h('div', { class: 'drop-box' }, icon('upload', 40), h('p', { text: 'Solte para enviar' })));
+  const d = drop = { area, overlay, depth: 0 };
   area.append(overlay);
-  area.addEventListener('dragenter', (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { depth++; overlay.classList.remove('hidden'); } });
-  area.addEventListener('dragleave', () => { depth = Math.max(0, depth - 1); if (!depth) overlay.classList.add('hidden'); });
+  area.addEventListener('dragenter', (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { d.depth++; overlay.classList.remove('hidden'); } });
+  area.addEventListener('dragleave', () => { d.depth = Math.max(0, d.depth - 1); if (!d.depth) overlay.classList.add('hidden'); });
   area.addEventListener('dragover', (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) e.preventDefault(); });
   area.addEventListener('drop', (e) => {
     if (!e.dataTransfer?.files?.length) return;
     e.preventDefault();
-    depth = 0;
+    d.depth = 0;
     overlay.classList.add('hidden');
     C?.composer.addFiles([...e.dataTransfer.files]);
   });
@@ -923,6 +1116,7 @@ function addMessageLocal(m) {
 /** Mensagem nova (do servidor). Retorna true se estava visível na tela. */
 export function receiveMessage(m) {
   if (m.author) putUser(m.author);
+  if (m.nonce && m.author?.id === S.me?.id) outbox.remove(m.nonce); // chegou ao servidor: sai da fila deste aparelho
   const st = S.messages.get(m.channelId);
   S.lastMessageIds.set(m.channelId, Math.max(S.lastMessageIds.get(m.channelId) || 0, m.id));
   if (!st || !st.loaded) return false;
@@ -993,7 +1187,10 @@ function rerenderMessage(m) {
   const el = C.list.querySelector(`[data-id="${m.id}"]`);
   if (!el) return;
   const stick = atBottom();
-  el.replaceWith(messageEl(m, el.classList.contains('grouped')));
+  const hadFocus = document.activeElement === el;
+  const fresh = messageEl(m, el.classList.contains('grouped'));
+  el.replaceWith(fresh);
+  if (hadFocus) { fresh.tabIndex = -1; fresh.focus({ preventScroll: true }); }
   if (stick) scrollToBottom();
 }
 

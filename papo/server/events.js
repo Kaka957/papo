@@ -22,6 +22,14 @@ export async function broadcastServerUpdate(serverId) {
   }
 }
 
+/** Manda a uma pessoa a visão atual do servidor (ex.: o cargo dela mudou e, com ele, os canais que ela vê). */
+export async function sendServerView(serverId, userId) {
+  const s = await get('SELECT * FROM servers WHERE id = ?', serverId);
+  const m = s && await get('SELECT * FROM members WHERE server_id = ? AND user_id = ?', serverId, userId);
+  if (!m) return;
+  emitToUsers([userId], 'server_update', serializeServerWith(s, m, await loadServerParts(serverId)));
+}
+
 export async function broadcastUser(userId) {
   const u = await get('SELECT * FROM users WHERE id = ?', userId);
   if (!u) return;

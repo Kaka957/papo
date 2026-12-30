@@ -105,10 +105,10 @@ try {
     (await a.locator('[data-testid="user-panel"] [data-testid^="presence-"]').count()) === 4
     && (await a.locator('[data-testid="up-mic"], [data-testid="up-deafen"], [data-testid="up-devices"], [data-testid="up-edit-profile"], [data-testid="up-settings"], [data-testid="set-activity"], [data-testid="set-custom-status"]').count()) === 7);
   check('painel: cabe na janela (1366×820)', await inViewport(a, '.up-pop'));
-  // balão de status: sobre o avatar, sem cobrir a foto
+  // etiqueta de status (Etapa 12): ao lado do avatar, junto do nome, sem cobrir a foto
   const bub = await a.evaluate(() => {
     const p = document.querySelector('[data-testid="user-panel"]');
-    const s = p.querySelector('[data-testid="status-bubble"]'); const img = p.querySelector('.avatar-bubble .avatar');
+    const s = p.querySelector('[data-testid="status-bubble"]'); const img = p.querySelector('.up-avatar');
     if (!s || !img) return null;
     const r1 = s.getBoundingClientRect(); const r2 = img.getBoundingClientRect();
     // círculo da foto: centro e raio; o balão (corpo) não pode ter nenhum canto dentro dele
@@ -116,10 +116,11 @@ try {
     const body = s.querySelector('.sb-body').getBoundingClientRect();
     const corners = [[body.left, body.top], [body.right, body.top], [body.left, body.bottom], [body.right, body.bottom]];
     const overPhoto = corners.some(([x, y]) => Math.hypot(x - cx, y - cy) < rad - 1) || (body.left < cx && body.right > cx && body.bottom > cy - rad + 1 && body.top < cy + rad);
-    return { text: s.innerText, overPhoto, aboveRight: body.bottom <= cy && body.left >= cx + rad, inside: body.top >= p.getBoundingClientRect().top };
+    const pr = p.getBoundingClientRect();
+    return { text: s.innerText, overPhoto, right: body.left >= cx + rad, inside: body.top >= pr.top && body.right <= pr.right + 0.5, noTail: !s.querySelector('.sb-tail') };
   });
-  check('balão de status: mostra o status personalizado', bub?.text.includes('Estudando para a prova'), bub?.text);
-  check('balão de status: fica à direita e acima do meio, sem cobrir a foto e sem ser cortado', bub && !bub.overPhoto && bub.aboveRight && bub.inside, JSON.stringify(bub));
+  check('etiqueta de status: mostra o status personalizado', bub?.text.includes('Estudando para a prova'), bub?.text);
+  check('etiqueta de status: fica ao lado da foto (sem cobri-la), inteira no painel e sem o "rabinho" de balão', bub && !bub.overPhoto && bub.right && bub.inside && bub.noTail, JSON.stringify(bub));
   // mudar a presença pelo painel muda a cor do balão e chega para os outros
   await a.click('[data-testid="presence-dnd"]');
   const closedOnPick = await a.waitForSelector('[data-testid="user-panel"]', { state: 'detached', timeout: 2000 }).then(() => true, () => false);
@@ -182,7 +183,7 @@ try {
   const scSwitch = await a.evaluate(() => !!document.querySelector('.ps-stage .pf-fenix'));
   await shot(a, 'apresentacao-plus');
   check('apresentação do Plus: abre na moldura escolhida e troca entre as 5', scFocus && scSwitch && (await a.locator('[data-testid^="ps-pick-"]').count()) === 5);
-  check('apresentação do Plus: sem pagamento inventado, com o ID da conta', sc.includes('não existe pagamento') && sc.includes(String(ana.me.id)));
+  check('apresentação do Plus: sem pagamento inventado, com o ID da conta', sc.includes('ainda não está disponível') && sc.includes(String(ana.me.id)));
   await a.click('.plus-showcase-modal button:has-text("Agora não")');
   await a.waitForSelector('[data-testid="plus-showcase"]', { state: 'detached' });
   check('exclusiva sem Plus: nada foi equipado', await a.evaluate(() => document.querySelector('.save-bar').classList.contains('hidden')));
@@ -199,7 +200,12 @@ try {
   await shot(b, 'bia-ve-ana-sakura');
 
   // persistência: sair e entrar de novo (outro navegador)
+  // Desde a Etapa 11, "Sair" manda para o login as abas abertas com a mesma sessão. A aba `a` vai para /entrar, e a tela de
+  // entrada sempre registra no console o 401 de "quem está logado?" e o 404 do instalador local: não são erros desta aba.
+  a.removeAllListeners('console'); a.removeAllListeners('pageerror');
   await ana.call('POST', '/api/auth/logout');
+  await a.waitForURL(/\/entrar/, { timeout: 10000 }).catch(() => {});
+  check('sair pela outra aba: esta aba (mesma sessão) volta para o login na hora', /\/entrar/.test(a.url()), a.url().replace(BASE, ''));
   const ctx2 = await browser.newContext({ viewport: { width: 1366, height: 820 }, locale: 'pt-BR' });
   const lg = await ctx2.request.post(BASE + '/api/auth/login', { headers: H, data: { username: ana.username, password: 'senha-forte-123' } });
   const a2 = await ctx2.newPage();
@@ -317,12 +323,12 @@ try {
   await shot(b, 'cartao-perfil-caio');
   const cardBub = await b.evaluate(() => {
     const card = document.querySelector('.profile-card'); const body = card.querySelector('.status-bubble .sb-body');
-    const img = card.querySelector('.avatar-bubble .avatar');
+    const img = card.querySelector('.pc-avatar');
     if (!body || !img) return null;
     const r = body.getBoundingClientRect(); const c = card.getBoundingClientRect(); const a = img.getBoundingClientRect();
     return { text: body.innerText, inside: r.top >= c.top && r.right <= c.right + 0.5, clearOfPhoto: r.left >= a.right - 2, lines: Math.round(r.height / 16) };
   });
-  check('cartão de perfil (visto por outra pessoa): balão com o status, inteiro dentro do cartão e fora da foto', cardBub?.text.startsWith('Ouvindo lo-fi') && cardBub.inside && cardBub.clearOfPhoto, JSON.stringify(cardBub));
+  check('cartão de perfil (visto por outra pessoa): etiqueta com o status, inteira dentro do cartão e fora da foto', cardBub?.text.startsWith('Ouvindo lo-fi') && cardBub.inside && cardBub.clearOfPhoto, JSON.stringify(cardBub));
   const real = await fpsWith(b, 0, 0);
   const animatedNow = await b.evaluate(() => document.querySelectorAll('.avatar > .pf:not(.still)').length);
   await b.keyboard.press('Escape');

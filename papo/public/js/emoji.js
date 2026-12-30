@@ -65,6 +65,7 @@ const RAW = {
 
 export const EMOJI_CATEGORIES = Object.entries(RAW).map(([name, list]) => ({ name, list: list.map(([e, n]) => ({ e, n })) }));
 export const EMOJI_BY_NAME = new Map(EMOJI_CATEGORIES.flatMap((c) => c.list.map((x) => [x.n, x.e])));
+const CATEGORY_ICONS = { 'Rostos': 'smile', 'Gestos': 'hand', 'Corações': 'heart', 'Natureza': 'leaf', 'Comida': 'apple', 'Atividades': 'ball', 'Objetos': 'bulb', 'Símbolos': 'shapes' };
 
 /** Troca atalhos ":nome:" por emojis Unicode (os do Plus ficam como texto e o servidor decide). */
 export function replaceShortcodes(text) {
@@ -144,7 +145,8 @@ export function openEmojiPicker(anchor, onPick, { placement = 'top' } = {}) {
     grid.append(section('Papo Plus', plusItems, 'plus'));
     for (const c of EMOJI_CATEGORIES) grid.append(section(c.name, c.list.map((x) => ({ v: x.e, n: x.n })), c.name));
   };
-  const tabDefs = [['plus', 'star'], ...EMOJI_CATEGORIES.map((c) => [c.name, null, c.list[0].e])];
+  // Abas com ícones da interface (não emojis); categoria nova sem ícone cai no primeiro emoji dela.
+  const tabDefs = [['plus', 'star'], ...EMOJI_CATEGORIES.map((c) => [c.name, CATEGORY_ICONS[c.name] || null, c.list[0].e])];
   for (const [id, ic, e] of tabDefs) {
     tabs.append(h('button', {
       class: 'emoji-tab', type: 'button', attrs: { 'data-tip': id === 'plus' ? 'Papo Plus' : id, 'aria-label': id },

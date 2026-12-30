@@ -13,9 +13,11 @@ Não existe banco de dados nem servidor dentro do instalador. Sua conta, amigos,
 3. Em `dist/` saem:
    - `Papo-Setup-<versão>.exe` — instalador (atalho na área de trabalho, desinstalador)
    - `Papo-portatil-<versão>.exe` — um único exe, sem instalar
-   - `Papo-Setup-<versão>.exe.blockmap` (e `latest.yml` se `PAPO_UPDATE_URL` estiver definido) — usados na atualização automática
+   - `Papo-Setup-<versão>.exe.blockmap` e `latest.yml` — usados na atualização automática (anexe os dois na release do GitHub)
 
-Variáveis do build (todas opcionais): `PAPO_API_URL`, `PAPO_LOCK_SERVER=1` (o app só abre esse servidor), `PAPO_UPDATE_URL` (liga a atualização automática).
+Variáveis do build (todas opcionais): `PAPO_API_URL`, `PAPO_LOCK_SERVER=1` (o app só abre esse servidor), `PAPO_UPDATE_URL` (outro endereço de atualização, ou `off`).
+Sem variáveis, o app instalado se atualiza sozinho pelo **GitHub Releases** do projeto (o mesmo de onde o site baixa o instalador);
+com `PAPO_API_URL`, a atualização automática fica desligada, a menos que você defina `PAPO_UPDATE_URL`.
 Detalhes, assinatura de código e publicação do instalador: **docs/DESKTOP.md**.
 
 > Os instaladores gerados **não são assinados**. O Windows SmartScreen mostra "Windows protegeu o computador" até haver um certificado de assinatura de código (veja docs/DESKTOP.md).
@@ -31,9 +33,10 @@ conectar, aparece "Não foi possível conectar" com a explicação e o botão **
 Por segurança, o endereço precisa ser `https://` (`http://` só é aceito em `localhost`, para testes).
 
 ## Desenvolvimento
-- `npm install` e depois `npm start` — abre o servidor configurado (o oficial, se não houver outro).
+- `npm install` e depois `npm start` — abre o servidor configurado (o oficial, se não houver outro). O Electron 45 não é baixado
+  pelo `npm install`: o `npm start` baixa na primeira vez (ou rode `npx install-electron`, necessário para os testes `test:e2e*`).
 - `npm run start:local` — sobe o servidor da pasta `papo/` neste PC (PGlite, só para desenvolvimento) e abre nele. Não existe em app instalado.
-- `npm test` — testes da validação de endereço.
+- `npm test` — testes da validação de endereço, do detector de atividade e da atualização automática.
 - `npm run dist:dir` — empacota sem gerar instaladores (mais rápido).
 
 ## Administração (Papo Plus etc.)

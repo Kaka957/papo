@@ -88,7 +88,7 @@ describe('molduras de perfil', () => {
     await a.patch('/api/me', { avatarFrame: 'realeza' });
     assert.equal(await seenBy(b, a), 'realeza');
 
-    await app.db.run('UPDATE users SET plus_until = ? WHERE id = ?', Date.now() - 1000, a.me.id);
+    await app.db.run('UPDATE users SET plus_until = ?, plus_grant_until = ? WHERE id = ?', Date.now() - 1000, Date.now() - 1000, a.me.id); // o tempo passa para as duas datas (Etapa 8: a concessão da equipe tem coluna própria)
     const me = (await a.get('/api/me')).user;
     assert.equal(me.plus, false);
     assert.equal(me.avatarFrame, null, 'a própria pessoa também não aparece com ela');
@@ -111,7 +111,7 @@ describe('molduras de perfil', () => {
     await b.connect();
     await a.connect();
     const { announcePlusExpirations } = await import('../server/app.js');
-    await app.db.run('UPDATE users SET plus_until = ? WHERE id = ?', Date.now() - 500, a.me.id);
+    await app.db.run('UPDATE users SET plus_until = ?, plus_grant_until = ? WHERE id = ?', Date.now() - 500, Date.now() - 500, a.me.id); // o tempo passa para as duas datas (Etapa 8: a concessão da equipe tem coluna própria)
     const ids = await announcePlusExpirations();
     assert.ok(ids.includes(a.me.id));
     const ev = await b.waitFor('user_update', (d) => d.id === a.me.id);

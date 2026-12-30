@@ -9,8 +9,10 @@
 //   npm run admin -- tornar-dono <usuario>      define o proprietário principal (controle total do painel)
 //   npm run admin -- dessuspender <usuario>     retira a suspensão (banimento) de uma conta
 //   npm run admin -- senha <usuario>            gera uma senha temporária (desconecta a pessoa)
-//   npm run admin -- denuncias [todas]          lista denúncias abertas (ou todas)
-//   npm run admin -- resolver <id>              marca uma denúncia como resolvida
+//   npm run admin -- tornar-moderador <usuario> moderador do Papo: só a central de denúncias no app
+//   npm run admin -- remover-moderador <usuario>
+//   npm run admin -- denuncias [todas]          lista os casos de denúncia pendentes (ou todos)
+//   npm run admin -- resolver <caso> [decisão]  resolve um caso (sem apagar a mensagem; para isso, use o app)
 //   npm run admin -- usuarios                   resumo de contas
 //   npm run admin -- limpar                     apaga arquivos enviados que não são usados por nada
 //
@@ -62,6 +64,16 @@ async function main() {
         : `@${u.username} não é mais administrador(a).${process.env.ADMIN_USER_IDS ? ' Atenção: ADMIN_USER_IDS no ambiente também concede acesso.' : ''}`);
       break;
     }
+    case 'tornar-moderador':
+    case 'remover-moderador': {
+      const u = await findUser(rest[0]);
+      const on = cmd === 'tornar-moderador';
+      if (on && (u.is_admin === 1 || u.is_owner === 1)) fail(`@${u.username} é administrador(a): administradores já analisam denúncias.`);
+      await run('UPDATE users SET is_moderator = ? WHERE id = ?', on ? 1 : 0, u.id);
+      console.log(on ? `@${u.username} agora é moderador(a) do Papo: a central de denúncias aparece em Configurações > Moderação (recarregue o app).`
+        : `@${u.username} não é mais moderador(a) do Papo.`);
+      break;
+    }
     case 'tornar-dono': {
       // Só um proprietário: tira a marca de quem tinha e passa para esta conta.
       const u = await findUser(rest[0]);
@@ -90,6 +102,9 @@ async function main() {
       if (!rows.length && !env.length) console.log('Nenhum administrador. Use: npm run admin -- tornar-admin <usuario>');
       for (const r of rows) console.log(`#${r.id} @${r.username} (${r.display_name})`);
       if (env.length) console.log(`Também por ADMIN_USER_IDS: ${env.join(', ')}`);
+      const mods = await all('SELECT id, username, display_name FROM users WHERE is_moderator = 1 AND is_admin = 0 AND is_owner = 0 ORDER BY id');
+      if (mods.length) console.log('Moderadores do Papo (só denúncias):');
+      for (const r of mods) console.log(`  #${r.id} @${r.username} (${r.display_name})`);
       break;
     }
     case 'plus-listar': {
@@ -109,21 +124,38 @@ async function main() {
       break;
     }
     case 'denuncias': {
-      const rows = await all(`SELECT r.*, a.username AS autor, d.username AS denunciante FROM reports r
-        LEFT JOIN users a ON a.id = r.author_id LEFT JOIN users d ON d.id = r.reporter_id
-        ${rest[0] === 'todas' ? '' : "WHERE r.status = 'aberta'"} ORDER BY r.id DESC LIMIT 100`);
+      // Denúncias feitas antes da central (sem caso) entram em casos agora, como o servidor faz ao iniciar.
+      const { adoptLegacyReports } = await import('../server/reports.js');
+      while ((await adoptLegacyReports()) > 0) { /* em lotes */ }
+      const rows = await all(`SELECT c.*, a.username AS autor,
+          (SELECT COUNT(*) FROM reports r WHERE r.case_id = c.id AND r.duplicate_of IS NULL) AS n,
+          (SELECT r.reason FROM reports r WHERE r.case_id = c.id ORDER BY r.id LIMIT 1) AS motivo,
+          (SELECT r.content_snapshot FROM reports r WHERE r.case_id = c.id ORDER BY r.id LIMIT 1) AS conteudo
+        FROM report_cases c LEFT JOIN users a ON a.id = c.author_id
+        ${rest[0] === 'todas' ? '' : "WHERE c.status IN ('aberta','em_analise')"} ORDER BY c.id DESC LIMIT 100`);
       if (!rows.length) console.log('Nenhuma denúncia.');
       for (const r of rows) {
-        console.log(`#${r.id} [${r.status}] ${fmt(r.created_at)} — denunciante @${r.denunciante || '(excluído)'}, autor @${r.autor || '(excluído)'}, mensagem ${r.message_id} no canal ${r.channel_id}`);
-        console.log(`   Motivo: ${r.reason}`);
-        console.log(`   Conteúdo: ${r.content_snapshot.slice(0, 500)}`);
+        console.log(`Caso #${r.id} [${r.status}] ${fmt(Number(r.created_at))} — autor @${r.autor || '(excluído)'}, ${r.n} denúncia(s), ${r.place || 'lugar desconhecido'}, mensagem ${r.message_id}`);
+        console.log(`   Primeiro motivo: ${r.motivo || '—'}`);
+        console.log(`   Conteúdo: ${(r.conteudo || '').slice(0, 500)}`);
+        if (r.decision) console.log(`   Decisão: ${r.decision}`);
       }
+      console.log('Detalhes, anexos e as outras ações (apagar a mensagem, rejeitar, reabrir) ficam na central de denúncias do app.');
       break;
     }
     case 'resolver': {
       const id = Number(rest[0]);
-      const res = await run("UPDATE reports SET status = 'resolvida' WHERE id = ?", id);
-      console.log(res.changes ? `Denúncia #${id} marcada como resolvida.` : 'Denúncia não encontrada.');
+      if (!Number.isInteger(id) || id < 1) fail('Informe o número do caso. Ex.: npm run admin -- resolver 12 Conversei com o autor');
+      const decision = (rest.slice(1).join(' ').trim() || 'Resolvida pelo terminal.').slice(0, 500);
+      const t = Date.now();
+      const c = await get("UPDATE report_cases SET status = 'resolvida', outcome = 'nenhuma', decision = ?, decided_at = ?, updated_at = ? WHERE id = ? AND status IN ('aberta','em_analise') RETURNING *",
+        decision, t, t, id);
+      if (!c) { console.log(await get('SELECT 1 FROM report_cases WHERE id = ?', id) ? `O caso #${id} já foi decidido.` : 'Caso não encontrado.'); break; }
+      await run("UPDATE reports SET status = 'resolvida' WHERE case_id = ?", id);
+      const { adminLog } = await import('../server/moderation.js');
+      const author = c.author_id ? await get('SELECT id, username FROM users WHERE id = ?', c.author_id) : null;
+      await adminLog(null, 'denuncia-resolvida', author, { reason: decision, detail: 'pelo terminal; sem apagar a mensagem', caseId: id });
+      console.log(`Caso #${id} resolvido.`);
       break;
     }
     case 'usuarios': {
@@ -152,8 +184,10 @@ async function main() {
   npm run admin -- tornar-dono <usuario>
   npm run admin -- dessuspender <usuario> [motivo]
   npm run admin -- senha <usuario>
+  npm run admin -- tornar-moderador <usuario>
+  npm run admin -- remover-moderador <usuario>
   npm run admin -- denuncias [todas]
-  npm run admin -- resolver <id>
+  npm run admin -- resolver <caso> [decisão]
   npm run admin -- usuarios
   npm run admin -- limpar`);
   }

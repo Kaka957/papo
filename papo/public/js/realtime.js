@@ -11,6 +11,7 @@ import * as friends from './friends.js';
 import * as notif from './notifications.js';
 import * as activity from './activity.js';
 import * as appearance from './appearance.js';
+import * as outbox from './outbox.js';
 
 let es = null;
 let ready = false;
@@ -49,8 +50,13 @@ export function connect({ reconnect }) {
  */
 function endSession(d) {
   try { es?.close(); } catch { /* já fechada */ }
+  // Sessão encerrada pelo servidor (saiu de outro aparelho, senha trocada, conta excluída): a fila de envio e os
+  // rascunhos guardados neste aparelho são apagados, como ao sair. Suspensão não apaga (a conta continua da pessoa).
+  if (d.reason !== 'suspended') outbox.clearAll(S.me?.id ?? outbox.owner());
   if (d.reason === 'suspended' && d.ban) rememberSuspension(d.ban);
-  location.href = d.reason === 'deleted' ? '/entrar?conta=excluida' : '/entrar';
+  location.href = d.reason === 'deleted' ? '/entrar?conta=excluida'
+    : d.reason === 'revoked' ? '/entrar?sessao=encerrada'
+      : d.reason === 'password' ? '/entrar?sessao=senha' : '/entrar';
 }
 
 export function markReady() {
@@ -77,7 +83,14 @@ function notify(m) {
   if (mode === 'off') return;
   const dm = isDm(m.channelId);
   const mentioned = m.mentions?.includes(S.me.id);
-  if (mode === 'mentions' && !dm && !mentioned) return;
+  if (dm) {
+    // Mensagens diretas desligadas na conta (Configurações > Notificações): nem aviso, nem som.
+    if (S.me.settings?.notifications?.dms === false) return;
+  } else {
+    // Por servidor: "Todas", "Só menções" ou "Nenhuma" vencem o modo do aparelho (o mesmo que o servidor faz no push).
+    const level = S.notifyPrefs?.get(findChannel(m.channelId)?.server?.id) || (mode === 'all' ? 'all' : 'mentions');
+    if (level === 'none' || (level === 'mentions' && !mentioned)) return;
+  }
   const away = document.hidden || !document.hasFocus(); // só avisa pelo sistema quando você não está com o Papo na frente
   if (localStorage.getItem('papo.sounds') !== '0' && (dm || mentioned || away)) sounds.mention();
   // Se este aparelho recebe push do servidor, o aviso do sistema já vem de lá (evita aviso repetido).
@@ -145,8 +158,14 @@ function dispatch({ t, d }) {
       chat.rerenderVisible();
       break;
     }
+    case 'mod_reports': // só chega para a equipe do Papo (o servidor escolhe quem recebe)
+      S.modPending = Number(d.pending) || 0;
+      emit('mod-reports', d);
+      break;
     case 'me_update': {
       const plusChanged = d.plus !== S.me.plus;
+      const staffChanged = !!d.admin !== !!S.me.admin || !!d.moderator !== !!S.me.moderator;
+      const becameMod = !!d.moderator && !S.me.moderator;
       S.me = { ...S.me, ...d };
       putUser(S.me);
       appearance.onAccountSettings(); // tema, escala… mudados em outro aparelho
@@ -155,6 +174,12 @@ function dispatch({ t, d }) {
         // Limites (mensagem, upload, qualidade de tela) mudam com o Papo Plus.
         import('./api.js').then(({ GET }) => GET('/api/me')).then((r) => { S.limits = r.limits; emit('me'); }).catch(() => {});
         toast(d.plus ? 'Seu Papo Plus foi ativado!' : 'Seu Papo Plus terminou.');
+      }
+      if (staffChanged) {
+        // Virou (ou deixou de ser) moderador do Papo: a central de denúncias aparece/some nas configurações.
+        if (d.admin || d.moderator) import('./api.js').then(({ GET }) => GET('/api/mod/reports/count')).then((r) => { S.modPending = r.pending; emit('mod-reports', r); }).catch(() => {});
+        else { S.modPending = 0; emit('mod-reports', { pending: 0 }); }
+        if (becameMod) toast('Você agora é moderador do Papo: a central de denúncias está nas Configurações.');
       }
       emit('me');
       chat.rerenderVisible();
@@ -173,9 +198,26 @@ function dispatch({ t, d }) {
     case 'server_update': {
       const s = S.servers.get(d.id);
       if (!s) break;
+      const before = new Set(s.channels.map((c) => c.id));
       Object.assign(s, d);
+      const now = new Set(s.channels.map((c) => c.id));
+      // Canal que sumiu da sua visão (apagado ou você perdeu o acesso): nada dele fica guardado neste aparelho.
+      for (const id of before) {
+        if (now.has(id)) continue;
+        S.messages.delete(id); S.readStates.delete(id); S.lastMessageIds.delete(id); S.typing.delete(id); S.voice.delete(id);
+        if (voice.currentRoom() === id) { voice.leave(true); toast('Você não tem mais acesso a este canal de voz.', 'error'); }
+      }
+      // Canal de voz que passou a aparecer: carrega quem já está nele (você não recebia os avisos dele antes).
+      for (const c of s.channels) {
+        if (c.type !== 'voice' || before.has(c.id)) continue;
+        import('./api.js').then(({ GET }) => GET(`/api/voice/${c.id}`)).then(({ participants }) => {
+          if (!S.servers.get(s.id)?.channels.some((x) => x.id === c.id)) return;
+          if (participants.length) S.voice.set(c.id, new Map(participants.map((p) => [p.userId, p])));
+          emit('voice');
+        }).catch(() => { /* sem acesso de novo ou sem conexão: a lista se ajusta no próximo aviso */ });
+      }
       const cur = S.current;
-      if (cur.serverId === s.id && cur.channelId && !s.channels.some((c) => c.id === cur.channelId)) {
+      if (cur.serverId === s.id && cur.channelId && !now.has(cur.channelId)) {
         import('./nav.js').then(({ go }) => go(s.id, null, { replace: true }));
       }
       emit('servers');

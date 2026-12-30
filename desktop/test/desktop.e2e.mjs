@@ -96,7 +96,7 @@ try {
     setTimeout(resolve, 30000);
   });
   await w2.click('#retry');
-  const back = await w2.waitForSelector('h1:has-text("Que bom te ver")', { timeout: 30000 }).then(() => true, () => false);
+  const back = await w2.waitForSelector('h1:text-matches("Que bom te ver|De volta ao papo")', { timeout: 30000 }).then(() => true, () => false);
   check('"Tentar de novo" conecta quando o servidor volta', back);
   if (back) check('o site remoto NÃO recebe a ponte papoDesktop', (await w2.evaluate(() => typeof window.papoDesktop)) === 'undefined');
   await app2.close();
@@ -111,13 +111,13 @@ try {
   late = startServer(sleepyPort, 'late');
   let sawOffline = false;
   w5.on('framenavigated', (f) => { if (f === w5.mainFrame() && f.url().includes('offline.html')) sawOffline = true; });
-  await w5.waitForSelector('h1:has-text("Que bom te ver")', { timeout: 60000 });
+  await w5.waitForSelector('h1:text-matches("Que bom te ver|De volta ao papo")', { timeout: 60000 });
   check('quando o servidor acorda, o Papo abre sozinho (sem tela de erro)', !sawOffline);
   await app5.close();
 
   const app6 = await launch('u4', { PAPO_API_URL: URL_OK });
   const w6 = await app6.firstWindow();
-  await w6.waitForSelector('h1:has-text("Que bom te ver")', { timeout: 20000 });
+  await w6.waitForSelector('h1:text-matches("Que bom te ver|De volta ao papo")', { timeout: 20000 });
   check('PAPO_API_URL abre direto o servidor', true);
   await app6.close();
 } catch (e) {

@@ -1,5 +1,6 @@
 // Avatar e banner em navegador real: enviar pela tela de Perfil, salvar, recarregar, ver de outro aparelho,
 // trocar (a imagem nova aparece, sem a antiga presa no cache), erros claros (formato e tamanho) e remover.
+// Desde a Etapa 6 toda imagem parada passa pela janela de recorte ("Aplicar") e vai como WebP gerado no aparelho.
 //   npm run test:e2e -- profile.e2e.mjs
 import zlib from 'node:zlib';
 import { launch, reporter, BASE } from './browser.mjs';
@@ -38,6 +39,14 @@ const openProfile = async (page) => {
   await page.click('.settings-tab[data-tab="perfil"]');
   await page.waitForSelector('[data-testid="avatar-input"]', { state: 'attached' });
 };
+/** Confirma a janela de recorte (Etapa 6) com o enquadramento sugerido. */
+const applyCrop = async (page) => {
+  await page.waitForSelector('[data-testid="crop-area"]');
+  await page.click('.crop-modal .modal-foot button:has-text("Aplicar")');
+  await page.waitForSelector('.crop-modal', { state: 'detached' });
+};
+/** A imagem recortada é recodificada (WebP): a cor pode variar alguns pontos. */
+const near = (got, want, tol = 14) => typeof got === 'string' && got.split(',').every((v, i) => Math.abs(Number(v) - want[i]) <= tol);
 /** Cor do pixel central da imagem do avatar na barra do usuário (confirma que a imagem certa carregou). */
 const avatarColor = (page) => page.evaluate(async () => {
   const scope = document.querySelector('.user-panel') || document;
@@ -65,12 +74,14 @@ try {
   await a.setInputFiles('[data-testid="avatar-input"]', { name: 'falsa.png', mimeType: 'image/png', buffer: Buffer.from('isto não é um png de verdade') });
   await a.waitForFunction(() => !/Enviando/.test(document.querySelector('[data-testid="avatar-status"]').innerText));
   const bad = await a.innerText('[data-testid="avatar-status"]');
-  check('arquivo corrompido: o servidor recusa e a mensagem aparece no campo', /imagem|formato|arquivo/i.test(bad) && !bad.includes('Pronto'), bad);
+  check('arquivo corrompido: recusado com mensagem clara no campo', /imagem|formato|arquivo/i.test(bad) && !bad.includes('Pronto'), bad);
 
   // ---- enviar avatar vermelho e banner azul, salvar
   await a.setInputFiles('[data-testid="avatar-input"]', { name: 'vermelho.png', mimeType: 'image/png', buffer: png(64, 64, [220, 30, 30]) });
+  await applyCrop(a);
   await a.waitForFunction(() => document.querySelector('[data-testid="avatar-status"]').innerText.includes('Pronto'));
   await a.setInputFiles('[data-testid="banner-input"]', { name: 'azul.png', mimeType: 'image/png', buffer: png(300, 120, [30, 60, 220]) });
+  await applyCrop(a);
   await a.waitForFunction(() => document.querySelector('[data-testid="banner-status"]').innerText.includes('Pronto'));
   check('prévia mostra o banner novo antes de salvar', await a.evaluate(() => !!document.querySelector('.profile-preview .pc-banner img')));
   await a.click('[data-testid="save-profile"]');
@@ -78,32 +89,33 @@ try {
   const me1 = await (await ana.ctx.request.get(BASE + '/api/me', { headers: H })).json();
   check('salvar grava o avatar e o banner na conta', !!me1.user.avatar && !!me1.user.banner);
   await a.keyboard.press('Escape');
-  check('avatar novo aparece na hora', (await avatarColor(a)) === '220,30,30', await avatarColor(a));
+  check('avatar novo aparece na hora', near(await avatarColor(a), [220, 30, 30]), await avatarColor(a));
 
   // ---- recarregar e abrir em outro aparelho
   await a.reload();
   await a.waitForSelector('.me-tools');
-  check('depois de recarregar, o avatar continua', (await avatarColor(a)) === '220,30,30');
+  check('depois de recarregar, o avatar continua', near(await avatarColor(a), [220, 30, 30]));
   const other = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const lg = await other.request.post(BASE + '/api/auth/login', { headers: H, data: { username: ana.me.username, password: 'senha-forte-123' } });
   const o = await other.newPage();
   await o.goto(BASE + '/app');
   await o.waitForSelector('.me-tools');
-  check('em outro aparelho (nova sessão), o avatar aparece', lg.ok() && (await avatarColor(o)) === '220,30,30');
+  check('em outro aparelho (nova sessão), o avatar aparece', lg.ok() && near(await avatarColor(o), [220, 30, 30]));
   const banner = await o.request.get(BASE + '/files/' + me1.user.banner);
-  check('o banner é servido pelo servidor (não depende de arquivo local)', banner.ok() && (banner.headers()['content-type'] || '').startsWith('image/png'));
+  check('o banner é servido pelo servidor (não depende de arquivo local)', banner.ok() && /^image\/(webp|png|jpeg)/.test(banner.headers()['content-type'] || ''));
 
   // ---- trocar o avatar: a imagem nova aparece (id novo, sem cache velho) e a antiga deixa de existir
   await openProfile(a);
   await a.setInputFiles('[data-testid="avatar-input"]', { name: 'verde.png', mimeType: 'image/png', buffer: png(64, 64, [30, 200, 60]) });
+  await applyCrop(a);
   await a.waitForFunction(() => document.querySelector('[data-testid="avatar-status"]').innerText.includes('Pronto'));
   await a.click('[data-testid="save-profile"]');
   await a.waitForFunction(() => document.querySelector('.save-bar')?.classList.contains('hidden'));
   await a.keyboard.press('Escape');
-  check('trocar o avatar: a imagem nova aparece neste aparelho', (await avatarColor(a)) === '30,200,60');
+  check('trocar o avatar: a imagem nova aparece neste aparelho', near(await avatarColor(a), [30, 200, 60]));
   const newId = (await (await ana.ctx.request.get(BASE + '/api/me', { headers: H })).json()).user.avatar;
   const swapped = await o.waitForFunction((id) => !!document.querySelector(`.user-panel .avatar img[src*="${id}"]`), newId, { timeout: 8000 }).then(() => true, () => false);
-  check('trocar o avatar: o outro aparelho recebe a imagem nova sem recarregar', swapped && (await avatarColor(o)) === '30,200,60', await avatarColor(o));
+  check('trocar o avatar: o outro aparelho recebe a imagem nova sem recarregar', swapped && near(await avatarColor(o), [30, 200, 60]), await avatarColor(o));
   const old = await o.request.get(BASE + '/files/' + me1.user.avatar);
   check('a imagem antiga foi apagada do armazenamento', old.status() === 404, String(old.status()));
 

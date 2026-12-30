@@ -1,4 +1,4 @@
-# Canais avançados — Discord 2.0 (Papo)
+# Canais avançados do PAPO
 
 Esta atualização adiciona:
 

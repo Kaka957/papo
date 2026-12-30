@@ -16,6 +16,11 @@ if (location.protocol === 'file:') contextBridge.exposeInMainWorld('papoDesktop'
 // servidor do Papo aberto na janela. Nada aqui dá acesso a arquivos nem executa comandos escolhidos pelo site.
 if (location.protocol === 'http:' || location.protocol === 'https:') contextBridge.exposeInMainWorld('papoNative', {
   focus: () => ipcRenderer.send('papo:focus-window'),
+  /** Compartilhamento de tela (Friend-PC): este app envia o som do computador sem o eco da chamada? Só lê. */
+  screen: {
+    /** { systemAudio: 'exclude-self' | 'unsupported', reason } */
+    caps: () => ipcRenderer.invoke('papo:screen:caps'),
+  },
   activity: {
     /** Liga/desliga e ajusta a detecção: { enabled, games, music, musicOthers, customGames: [{ exe, name }] }. */
     configure: (opts) => ipcRenderer.invoke('papo:activity:configure', opts),

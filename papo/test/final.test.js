@@ -202,7 +202,7 @@ describe('Papo Plus e painel de administração', () => {
     assert.equal((await cris.get('/api/me/plus')).limits.maxUploadMB, 50);
 
     // a data de término passa sem ninguém mexer no painel
-    await app.db.run('UPDATE users SET plus_until = ? WHERE id = ?', Date.now() - 1000, cris.me.id);
+    await app.db.run('UPDATE users SET plus_until = ?, plus_grant_until = ? WHERE id = ?', Date.now() - 1000, Date.now() - 1000, cris.me.id); // o tempo passa para as duas datas (Etapa 8: a concessão da equipe tem coluna própria)
     const me = (await cris.get('/api/me')).user;
     assert.equal(me.plus, false);
     assert.equal(me.nameColor, null, 'a cor do nome é benefício do Plus e some junto');

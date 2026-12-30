@@ -9,16 +9,18 @@ import {
 } from '../auth.js';
 import * as v from '../validate.js';
 import {
-  selfUser, publicUser, isPlus, canSeeUser, serializeServer, serverMemberIds, relatedUserIds,
+  selfUser, publicUser, isPlus, canSeeUser, serializeServerWith, loadServerPartsMany, serverMemberIds, relatedUserIds,
 } from '../model.js';
-import { emitToUsers, closeUser } from '../realtime.js';
+import { emitToUsers, closeUser, closeSessions } from '../realtime.js';
 import { broadcastUser, broadcastPresence, emitServer } from '../events.js';
 import { receiveToTemp, finalizeUpload, safeFileName, removeFile } from '../uploads.js';
 import { PLUS_EMOJIS } from '../plusEmoji.js';
 import { frameInfo } from '../frames.js';
 import { mailEnabled, sendMail, mailTemplate } from '../mailer.js';
 import * as voice from '../voice.js';
-import { plusStatus, plusPerks, plusHistory } from '../plus.js';
+import { plusStatus, plusPerks, plusHistory, plusOrigin, reviewsReports } from '../plus.js';
+import { pendingCount } from '../reports.js';
+import { billingFor, billingAvailable } from '../billing.js';
 import { checkRegistration, countRegistration, recordSignals, securityEvent, banInfo, isBanned } from '../moderation.js';
 import { deleteAccount } from '../accounts.js';
 
@@ -120,7 +122,7 @@ export default function register(r) {
       throw e;
     }
     const user = await get('SELECT * FROM users WHERE id = ?', id);
-    await createSession(ctx.res, user.id);
+    await createSession(ctx.res, user.id, ctx.req);
     await logAccess(user, ctx.ip, 'cadastro', true);
     countRegistration(signals.dev);
     await recordSignals(user.id, ctx.req, ctx.res, ctx.ip);
@@ -153,7 +155,7 @@ export default function register(r) {
       await securityEvent('login_suspensa', { userId: user.id, detail: 'Tentativa de entrar numa conta suspensa.' });
       fail(403, 'Sua conta foi suspensa.', { data: { ban: await banInfo(user) } });
     }
-    await createSession(ctx.res, user.id);
+    await createSession(ctx.res, user.id, ctx.req);
     await logAccess(user, ctx.ip, 'login', true);
     await recordSignals(user.id, ctx.req, ctx.res, ctx.ip);
     return { user: selfUser(user) };
@@ -162,6 +164,11 @@ export default function register(r) {
   r.post('/api/auth/logout', async (ctx) => {
     await run('DELETE FROM sessions WHERE token_hash = ?', ctx.session.hash);
     clearSessionCookie(ctx.res);
+    // Fecha também o tempo real aberto por ESTA sessão (outras abas do mesmo navegador). Antes, uma aba esquecida
+    // continuava recebendo mensagens depois de "Sair" até ser recarregada (ex.: num computador compartilhado).
+    // As outras abas abertas com esta sessão voltam ao login na hora. A aba que pediu para sair (X-Papo-Conn) fica de fora:
+    // ela mesma já vai para a tela de entrada, e um segundo aviso faria duas navegações seguidas.
+    closeSessions(ctx.user.id, (h, conn) => h === ctx.session.hash && conn.id !== ctx.connId, { reason: 'logout' });
     return { ok: true };
   });
 
@@ -321,8 +328,10 @@ export default function register(r) {
     if (typeof b.current !== 'string' || !(await verifyPassword(b.current, ctx.user.pass_hash))) fail(403, 'Senha atual incorreta.');
     const next = v.password(b.next);
     await run('UPDATE users SET pass_hash = ? WHERE id = ?', await hashPassword(next), ctx.user.id);
-    // Desconecta todos os outros aparelhos.
+    // Desconecta todos os outros aparelhos: apaga as sessões e fecha na hora o tempo real delas (antes, a aba
+    // aberta noutro aparelho continuava recebendo eventos até recarregar).
     await run('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?', ctx.user.id, ctx.session.hash);
+    closeSessions(ctx.user.id, (h) => h !== ctx.session.hash, { reason: 'password' });
     return { ok: true };
   });
 
@@ -402,6 +411,8 @@ export default function register(r) {
         termosAceitos: { versao: u.terms_version, em: new Date(u.terms_accepted_at).toISOString() },
         declarouMaioridadeEm: new Date(u.adult_confirmed_at).toISOString(),
         papoPlusAte: u.plus_until ? new Date(u.plus_until).toISOString() : null,
+        papoPlusConcedidoPelaEquipeAte: u.plus_grant_until ? new Date(Number(u.plus_grant_until)).toISOString() : null,
+        papoPlusPagoAte: u.plus_paid_until ? new Date(Number(u.plus_paid_until)).toISOString() : null,
         configuracoes: readSettings(u.settings),
       },
       servidores: await all(
@@ -418,6 +429,14 @@ export default function register(r) {
          FROM friendships WHERE user_a = ? OR user_b = ?`, u.id, u.id, u.id,
       ),
       bloqueados: await all('SELECT blocked_id AS usuario, created_at AS em FROM blocks WHERE blocker_id = ?', u.id),
+      papoPlusHistorico: await all('SELECT action AS acao, source AS origem, previous_until AS "antes", new_until AS "depois", created_at AS em FROM plus_grants WHERE user_id = ? ORDER BY id', u.id),
+      // Denúncias que a pessoa fez (o motivo e a situação; a identidade de quem decidiu não é dela).
+      denunciasFeitas: await all(
+        `SELECT r.id, r.message_id AS mensagem, r.reason AS motivo, r.created_at AS em, COALESCE(c.status, r.status) AS situacao
+         FROM reports r LEFT JOIN report_cases c ON c.id = r.case_id WHERE r.reporter_id = ? ORDER BY r.id`, u.id),
+      papoPlusPagamentos: await all(
+        `SELECT id, plan AS plano, status AS situacao, amount_cents AS "valorCentavos", currency AS moeda, approved_at AS "aprovadoEm",
+                period_start AS "periodoInicio", period_end AS "periodoFim", created_at AS em FROM plus_payments WHERE user_id = ? ORDER BY id`, u.id),
       arquivos: await all('SELECT id, kind AS tipo, name AS nome, mime, size AS bytes, created_at AS em FROM uploads WHERE owner_id = ?', u.id),
       sessoesAtivas: (await get('SELECT COUNT(*) AS c FROM sessions WHERE user_id = ?', u.id)).c,
       registrosDeAcesso: await all('SELECT ip, event AS evento, created_at AS em FROM access_logs WHERE user_id = ? ORDER BY id DESC LIMIT 5000', u.id),
@@ -431,13 +450,17 @@ export default function register(r) {
     ctx.res.end(body);
   });
 
-  // Papo Plus da própria conta: situação, benefícios (todos conferidos pelo servidor) e histórico.
+  // Papo Plus da própria conta: situação, de onde vem (equipe ou pagamento), benefícios (todos conferidos pelo
+  // servidor), histórico, e assinatura/pagamentos (só o que o provedor confirmou). Nada daqui libera benefício:
+  // cada envio é conferido de novo no servidor.
   r.get('/api/me/plus', async (ctx) => ({
     status: plusStatus(ctx.user.plus_until),
+    origin: plusOrigin(ctx.user),
     perks: plusPerks(),
     limits: limitsFor(ctx.user),
     history: await plusHistory(ctx.user.id),
-    howToGet: 'manual', // sem pagamento integrado: concedido pela administração do Papo
+    billing: await billingFor(ctx.user.id),
+    howToGet: billingAvailable() ? 'assinatura' : 'manual', // sem provedor: concedido pela equipe do Papo
   }));
 
   // ------------------------------------------------------------ perfis
@@ -494,8 +517,9 @@ export default function register(r) {
       'SELECT s.*, m.role AS m_role, m.nickname AS m_nick, m.user_id AS m_uid, m.joined_at AS m_joined FROM members m JOIN servers s ON s.id = m.server_id WHERE m.user_id = ? ORDER BY m.joined_at',
       uid,
     );
-    const servers = [];
-    for (const s of serverRows) servers.push(await serializeServer(s, { role: s.m_role, nickname: s.m_nick, user_id: s.m_uid }));
+    // Estrutura de todos os servidores lida de uma vez (4 consultas), depois a visão desta pessoa em cada um.
+    const parts = await loadServerPartsMany(serverRows.map((s) => s.id));
+    const servers = serverRows.map((s) => serializeServerWith(s, { role: s.m_role, nickname: s.m_nick, user_id: s.m_uid }, parts.get(s.id)));
 
     const dmRows = await all(
       `SELECT c.id, (SELECT MAX(id) FROM messages WHERE channel_id = c.id) AS last_id,
@@ -516,17 +540,20 @@ export default function register(r) {
     const allIds = [...textChannelIds, ...dmIds];
     const lastIds = {};
     const readStates = {};
+    const visibleIds = new Set(allIds); // leitura e menções só de canais que a pessoa vê hoje
     if (allIds.length) {
       for (const row of await all(`SELECT channel_id, MAX(id) AS last FROM messages WHERE channel_id IN (${marks(allIds)}) GROUP BY channel_id`, ...allIds)) {
         lastIds[row.channel_id] = row.last;
       }
       for (const row of await all('SELECT channel_id, last_read_id FROM read_states WHERE user_id = ?', uid)) {
+        if (!visibleIds.has(row.channel_id)) continue;
         readStates[row.channel_id] = { lastReadId: row.last_read_id, mentions: 0 };
       }
       for (const row of await all(
         `SELECT m.channel_id, COUNT(*) AS c FROM mentions m LEFT JOIN read_states r ON r.user_id = m.user_id AND r.channel_id = m.channel_id
          WHERE m.user_id = ? AND m.message_id > COALESCE(r.last_read_id, 0) GROUP BY m.channel_id`, uid,
       )) {
+        if (!visibleIds.has(row.channel_id)) continue; // menções antigas de um canal que a pessoa não vê mais
         readStates[row.channel_id] = readStates[row.channel_id] || { lastReadId: 0, mentions: 0 };
         readStates[row.channel_id].mentions = row.c;
       }
@@ -552,7 +579,12 @@ export default function register(r) {
       lastMessageIds: lastIds,
       readStates,
       voiceStates: voice.statesForChannels([...voiceIds, ...dmIds]),
+      // Notificações por servidor (Configurações > Notificações): { [serverId]: 'all' | 'mentions' | 'none' }
+      notifyPrefs: Object.fromEntries((await all('SELECT server_id, level FROM notify_prefs WHERE user_id = ?', uid)).map((r) => [r.server_id, r.level])),
       plusEmojis: PLUS_EMOJIS,
+      billing: { available: billingAvailable() }, // a assinatura pelo app só aparece quando há provedor configurado
+      // Só para quem analisa denúncias (equipe do Papo): quantas estão esperando. Atualizado ao vivo (mod_reports).
+      ...(reviewsReports(ctx.user) ? { modPending: await pendingCount() } : {}),
       iceServers: voice.iceServers(uid),
       emailRecovery: mailEnabled() && !!config.publicUrl,
     };

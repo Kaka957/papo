@@ -6,8 +6,10 @@ const { contextBridge, ipcRenderer } = require('electron');
 if (location.protocol === 'file:') contextBridge.exposeInMainWorld('papoPicker', {
   /** Telas e janelas disponíveis: [{ id, kind: 'screen'|'window', name, thumbnail, icon }]. */
   sources: () => ipcRenderer.invoke('papo:picker:sources'),
-  /** Compartilhar a fonte escolhida. */
-  choose: (id) => ipcRenderer.invoke('papo:picker:choose', String(id || '')),
+  /** { audio: { requested, systemAudio: 'exclude-self' | 'unsupported', reason } } */
+  info: () => ipcRenderer.invoke('papo:picker:info'),
+  /** Compartilhar a fonte escolhida; { audio: true } inclui o som do computador (sem o som do próprio Papo). */
+  choose: (id, opts) => ipcRenderer.invoke('papo:picker:choose', String(id || ''), { audio: !!(opts && opts.audio) }),
   /** Desistir (fecha sem compartilhar nada). */
   cancel: () => ipcRenderer.invoke('papo:picker:cancel'),
 });

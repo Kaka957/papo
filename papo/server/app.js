@@ -1,16 +1,19 @@
 // Servidor HTTP do Papo: API, tempo real, arquivos enviados e páginas estáticas.
 import http from 'node:http';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import zlib from 'node:zlib';
+import { promisify } from 'node:util';
 import { config, uploadsDir } from './config.js';
 import { get, all, run } from './db.js';
 import {
-  Router, HttpError, sendJson, securityHeaders, clientIp, checkSameOrigin, limit, limiters, readJson,
+  Router, HttpError, sendJson, securityHeaders, clientIp, checkSameOrigin, limit, limiters, readJson, readBody,
 } from './http.js';
 import { loadSession, csrfOk, logAccess } from './auth.js';
-import { canSeeUser } from './model.js';
-import { isAdmin } from './plus.js';
+import { canSeeUser, channelPermissions, CHANNEL_PERM } from './model.js';
+import { isAdmin, reviewsReports } from './plus.js';
 import { serveFile, removeFile } from './uploads.js';
 import { storage } from './storage.js';
 import registerSocial from './routes/social.js';
@@ -21,12 +24,19 @@ import registerVoice from './routes/voice.js';
 import registerPush from './routes/push.js';
 import registerActivity from './routes/activity.js';
 import registerAdmin from './routes/admin.js';
+import registerDiagnostics from './routes/diagnostics.js';
+import registerSessions from './routes/sessions.js';
+import registerBilling from './routes/billing.js';
+import registerReports from './routes/reports.js';
+import { HELD_FILES_SQL, heldCutoff, isHeldFile, adoptLegacyReports } from './reports.js';
+import { AUDIT_DAYS } from './audit.js';
 
 const router = new Router();
 // Verificação de saúde (balanceador, monitoramento, Docker). Não exige login e não revela dados.
+// build: versão dos arquivos do app (o aviso "versão nova" das abas abertas e do app instalado compara este valor).
 router.get('/api/health', async () => {
   await get('SELECT 1 AS ok');
-  return { ok: true, service: 'papo', uptime: Math.round(process.uptime()), storage: storage().kind };
+  return { ok: true, service: 'papo', uptime: Math.round(process.uptime()), storage: storage().kind, build: await appBuild() };
 }, { auth: false });
 registerAuth(router);
 registerServers(router);
@@ -36,6 +46,10 @@ registerPush(router);
 registerSocial(router);
 registerActivity(router);
 registerAdmin(router);
+registerDiagnostics(router);
+registerSessions(router);
+registerBilling(router);
+registerReports(router);
 
 const STATIC_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -46,9 +60,33 @@ const STATIC_TYPES = {
   '.ico': 'image/x-icon',
   '.webmanifest': 'application/manifest+json',
   '.txt': 'text/plain; charset=utf-8',
+  '.woff2': 'font/woff2', // a fonte da interface (Inter) é servida daqui; a CSP só aceita fontes do próprio site
 };
 const SPA = /^\/(|entrar|cadastro|esqueci-senha|redefinir-senha|verificar-email|app(\/.*)?|convite\/[A-Za-z0-9]{4,32})$/;
-const PAGES = { '/termos': 'legal/termos.html', '/privacidade': 'legal/privacidade.html' };
+const PAGES = { '/termos': 'legal/termos.html', '/privacidade': 'legal/privacidade.html', '/instalar': 'instalar.html' };
+
+// ---- Versão dos arquivos do app (PWA: aviso "versão nova disponível" nas abas abertas e no app instalado)
+// Resumo SHA-256 do CONTEÚDO de public/ (nomes + bytes): muda quando um arquivo do app muda e é igual em todas as
+// instâncias do mesmo deploy (não depende da data dos arquivos). PAPO_BUILD_ID, se definido, vale no lugar dele.
+// Calculado uma vez por processo (um deploy novo é um processo novo). Não revela nada que os arquivos já não mostrem.
+let buildP = null;
+export function appBuild() {
+  buildP ||= (async () => {
+    if (config.buildId) return config.buildId;
+    const hash = crypto.createHash('sha256');
+    const walk = async (dir) => {
+      const entries = (await fsp.readdir(dir, { withFileTypes: true })).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      for (const d of entries) {
+        const full = path.join(dir, d.name);
+        if (d.isDirectory()) await walk(full);
+        else if (d.isFile()) hash.update(path.relative(config.publicDir, full).split(path.sep).join('/') + '\0').update(await fsp.readFile(full)).update('\0');
+      }
+    };
+    await walk(config.publicDir);
+    return hash.digest('hex').slice(0, 16);
+  })().catch(() => { buildP = null; return null; });
+  return buildP;
+}
 
 // ---- Instaladores do app desktop (pasta DOWNLOADS_DIR; veja scripts/publicar-instalador.js)
 const DOWNLOAD_RE = /^[A-Za-z0-9][A-Za-z0-9._ -]{0,100}\.(exe|zip|blockmap|yml|json)$/;
@@ -71,6 +109,33 @@ async function serveDownload(req, res, name) {
   fs.createReadStream(full).on('error', () => res.destroy()).pipe(res);
 }
 
+// ---- Compressão dos arquivos do app (Etapa 11). Antes JS, CSS e HTML saíam sem compressão (~1 MB no primeiro acesso).
+// Só arquivos PÚBLICOS e iguais para todos: as respostas da API não são comprimidas (têm o token CSRF junto de texto de
+// outras pessoas; comprimir isso abre espaço para o ataque BREACH). Cada arquivo é comprimido uma vez e guardado na
+// memória até mudar (tamanho + data no ETag). Brotli 10: quase o tamanho do 11 (258 x 254 KB) com 1/3 do tempo.
+const brotli = promisify(zlib.brotliCompress);
+const gzip = promisify(zlib.gzip);
+const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.svg', '.webmanifest', '.txt']);
+const packed = new Map(); // caminho -> { tag, br?: Promise<Buffer>, gzip?: Promise<Buffer> }
+/** 'br', 'gzip' ou null, pelo Accept-Encoding (respeita ";q=0"). */
+export function pickEncoding(header) {
+  const ok = new Set();
+  for (const part of String(header || '').toLowerCase().split(',')) {
+    const [name, ...params] = part.trim().split(';');
+    const q = params.map((p) => p.trim()).find((p) => p.startsWith('q='));
+    if (name && !(q && Number(q.slice(2)) === 0)) ok.add(name.trim());
+  }
+  return ok.has('br') ? 'br' : ok.has('gzip') ? 'gzip' : null;
+}
+function packedBody(full, tag, enc) {
+  let entry = packed.get(full);
+  if (!entry || entry.tag !== tag) { entry = { tag }; packed.set(full, entry); }
+  entry[enc] ||= fsp.readFile(full).then((buf) => (enc === 'br'
+    ? brotli(buf, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 10, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: buf.length } })
+    : gzip(buf, { level: 9 })));
+  return entry[enc].catch((e) => { delete entry[enc]; throw e; });
+}
+
 async function serveStatic(req, res, pathname) {
   let rel;
   if (SPA.test(pathname)) rel = 'index.html';
@@ -87,11 +152,26 @@ async function serveStatic(req, res, pathname) {
   let stat;
   try { stat = await fsp.stat(full); } catch { return sendJson(res, 404, { error: 'Página não encontrada.' }); }
   if (!stat.isFile()) return sendJson(res, 404, { error: 'Página não encontrada.' });
-  const etag = `"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
+  const tag = `${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}`;
+  const compressible = COMPRESSIBLE.has(ext);
+  const enc = compressible && stat.size > 1024 ? pickEncoding(req.headers['accept-encoding']) : null;
+  const etag = `"${tag}${enc ? '-' + enc : ''}"`; // cada codificação tem o seu ETag
   const headers = { 'Content-Type': STATIC_TYPES[ext], ETag: etag, 'Cache-Control': 'no-cache' };
+  if (compressible) headers.Vary = 'Accept-Encoding';
   if (req.headers['if-none-match'] === etag) {
     res.writeHead(304, headers);
     return res.end();
+  }
+  if (enc) {
+    let body = null;
+    try { body = await packedBody(full, tag, enc); } catch { body = null; } // falhou: entrega sem compressão
+    if (body) {
+      headers['Content-Encoding'] = enc;
+      headers['Content-Length'] = body.length;
+      res.writeHead(200, headers);
+      return res.end(req.method === 'HEAD' ? undefined : body);
+    }
+    headers.ETag = `"${tag}"`;
   }
   headers['Content-Length'] = stat.size;
   res.writeHead(200, headers);
@@ -111,9 +191,14 @@ async function handleFile(req, res, id, query) {
     const msg = await get('SELECT channel_id FROM messages WHERE id = ?', row.message_id);
     if (msg) {
       const ch = await get('SELECT * FROM channels WHERE id = ?', msg.channel_id);
-      allowed = ch && (ch.type === 'dm'
-        ? !!(await get('SELECT 1 FROM dm_members WHERE channel_id = ? AND user_id = ?', ch.id, uid))
-        : !!(await get('SELECT 1 FROM members WHERE server_id = ? AND user_id = ?', ch.server_id, uid)));
+      if (ch?.type === 'dm') {
+        allowed = !!(await get('SELECT 1 FROM dm_members WHERE channel_id = ? AND user_id = ?', ch.id, uid));
+      } else if (ch) {
+        // Anexo de canal de servidor: precisa poder VER o canal (antes bastava ser membro do servidor, e os
+        // anexos de canais privados abriam para qualquer membro que tivesse o link).
+        const member = await get('SELECT * FROM members WHERE server_id = ? AND user_id = ?', ch.server_id, uid);
+        allowed = !!member && ((await channelPermissions(ch, member, uid)) & CHANNEL_PERM.VIEW_CHANNEL) !== 0;
+      }
     }
   } else if (await get('SELECT 1 FROM servers WHERE icon = ? OR banner = ?', id, id)) {
     allowed = true; // ícones aparecem também em prévias de convite
@@ -123,6 +208,9 @@ async function handleFile(req, res, id, query) {
     if (owner) allowed = isAdmin(auth.user) || await canSeeUser(uid, owner.id);
     else allowed = row.owner_id === uid; // ainda não usado: só quem enviou vê a prévia
   }
+  // Anexo de mensagem denunciada (guardado como evidência): quem analisa denúncias vê, mesmo sem acesso ao canal ou
+  // depois de a mensagem ser apagada. Nenhum outro anexo fica visível para a equipe.
+  if (!allowed && reviewsReports(auth.user) && await isHeldFile(id)) allowed = true;
   if (!allowed) throw new HttpError(404, 'Arquivo não encontrado.');
   await serveFile(req, res, row, query.get('download') === '1');
 }
@@ -135,7 +223,9 @@ async function handleApi(req, res, url) {
   const ip = clientIp(req);
   limit(limiters.api, 'ip:' + ip, 'Muitas requisições. Aguarde um pouco.');
   const mutating = req.method !== 'GET' && req.method !== 'HEAD';
-  if (mutating) {
+  // Webhook de provedor (route.opts.webhook): quem chama é o provedor, de outra origem e sem o cabeçalho do app.
+  // A rota confere a assinatura do aviso e consulta o provedor antes de mudar qualquer coisa (server/billing.js).
+  if (mutating && !route.opts.webhook) {
     checkSameOrigin(req);
     // Cabeçalho próprio: um formulário de outro site não consegue enviá-lo.
     if (req.headers['x-papo'] !== '1') throw new HttpError(403, 'Requisição inválida.');
@@ -156,6 +246,7 @@ async function handleApi(req, res, url) {
     session: auth?.session || null,
     connId: typeof req.headers['x-papo-conn'] === 'string' ? req.headers['x-papo-conn'] : null,
     body: (lim) => readJson(req, lim),
+    raw: (lim) => readBody(req, lim), // corpo exatamente como chegou (assinatura de webhooks)
   };
   const result = await route.handler(ctx);
   if (!res.headersSent && !res.writableEnded) sendJson(res, 200, result ?? { ok: true });
@@ -206,7 +297,8 @@ export async function sweepUploads(maxAgeMs = 3600_000) {
       AND NOT (u.message_id IS NOT NULL AND EXISTS (SELECT 1 FROM messages m WHERE m.id = u.message_id))
       AND NOT EXISTS (SELECT 1 FROM users WHERE avatar = u.id OR banner = u.id)
       AND NOT EXISTS (SELECT 1 FROM servers WHERE icon = u.id OR banner = u.id)
-  `, cutoff);
+      AND u.id NOT IN (${HELD_FILES_SQL})
+  `, cutoff, heldCutoff());
   for (const { id } of orphans) {
     await run('DELETE FROM uploads WHERE id = ?', id);
     await removeFile(id);
@@ -282,7 +374,9 @@ export async function announcePlusExpirations(now = Date.now()) {
   return rows.map((r) => r.id);
 }
 
-async function housekeeping() {
+export const NONCE_DAYS = 3;
+/** Limpezas periódicas (a cada 15 minutos e ao iniciar). Exportada para os testes. */
+export async function housekeeping() {
   const t = Date.now();
   await run('DELETE FROM sessions WHERE expires_at < ?', t);
   await run('DELETE FROM access_logs WHERE created_at < ?', t - config.accessLogDays * 86400_000);
@@ -291,6 +385,11 @@ async function housekeeping() {
   await run('DELETE FROM ip_signals WHERE last_seen < ?', t - 90 * 86400_000);
   await run('DELETE FROM device_links WHERE last_seen < ?', t - 365 * 86400_000);
   await run('DELETE FROM security_events WHERE created_at < ? AND (reviewed_at IS NOT NULL OR created_at < ?)', t - 180 * 86400_000, t - 365 * 86400_000);
+  // Etapa 9: registro de atividades dos servidores (180 dias) e o identificador de envio das mensagens (3 dias: depois
+  // disso nenhum aparelho tenta reenviar; o índice parcial fica pequeno). Denúncias antigas viram casos.
+  await run('DELETE FROM server_audit WHERE created_at < ?', t - AUDIT_DAYS * 86400_000);
+  await run('UPDATE messages SET client_nonce = NULL WHERE client_nonce IS NOT NULL AND created_at < ?', t - NONCE_DAYS * 86400_000);
+  await adoptLegacyReports();
   await sweepUploads();
   await repairMissingImages();
 }

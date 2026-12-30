@@ -1,0 +1,490 @@
+/* =====================================================================================
+   PAPO — fundação visual: TOKENS DE DESIGN
+   Fonte única de cores, tipografia, espaços, forma, sombras, camadas, movimento e estados.
+   Documentação: docs/DESIGN-SYSTEM.md. Testes: papo/test/design-tokens.test.js e test/e2e/design-system.e2e.mjs.
+
+   Camadas (de baixo para cima):
+     1. Fonte: Inter, servida pelo próprio Papo (licença SIL OFL 1.1; veja /fonts/FONTES.txt).
+     2. Primitivos: as cores cruas da marca e das mensagens de estado. Componentes NÃO usam primitivos
+        direto: usam os tokens semânticos (camada 3), que mudam com o tema.
+     3. Semânticos por tema: superfícies, texto, bordas, ação, foco, retorno (sucesso/alerta/erro/info),
+        presença. O tema padrão (Escuro) fica em :root; Meia-noite e Claro trocam só o que muda.
+        Os blocos de tema também valem para um trecho marcado com data-theme (ex.: a miniatura de cada tema
+        em Configurações › Aparência mostra as cores daquele tema, qualquer que seja o tema da tela).
+     4. Escalas que não dependem do tema: tipografia, espaço, raio, borda, sombra/elevação, camadas (z),
+        movimento, estados interativos, foco e desabilitado.
+
+   Identidade (Etapa 12, docs/IDENTIDADE-VISUAL.md): azul elétrico como cor de ação, um azul profundo como azul
+   secundário da marca e um azul-claro de destaque para foco e "luz". O roxo/anil antigo do logo saiu da marca.
+   Superfícies em grafite azulado, com pouca saturação: a interface não vira uma superfície azul; o azul aparece onde
+   há ação, seleção, foco ou marca.
+   Contraste: todo par texto/fundo dos três temas foi medido (≥ 4,5:1 para texto, ≥ 3:1 para bordas de campo,
+   anel de foco, ícones e indicadores). Os testes medem de novo a cada mudança.
+   Para mudar o visual, mude os tokens. Cor solta fora deste arquivo é barrada pelo teste de tokens.
+   ===================================================================================== */
+
+/* ------------------------------------------------------------------ 1. fonte */
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("../fonts/inter-latin-wght-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+:root, [data-theme="dark"], [data-theme="darker"] {
+  /* ------------------------------------------------------------------ 2. primitivos */
+  /* azul PAPO (ação): o mesmo azul elétrico do site */
+  --blue-200: #b9d4ff;
+  --blue-300: #8fb8ff;   /* texto de destaque e links sobre fundos escuros */
+  --blue-400: #6aaeff;   /* AZUL DE DESTAQUE: anel de foco, brilho, luz */
+  --blue-500: #2a6af5;   /* AZUL PRINCIPAL: botões, seleção, ativo (branco sobre ele: 4,7:1) */
+  --blue-600: #225ee6;
+  --blue-700: #1b50cc;   /* texto de destaque e links sobre fundos claros */
+  /* lilás claro: só uma das seis cores de marcação do Friend-PC (não é cor da marca) */
+  --indigo-300: #aaa5ff;
+  /* estados */
+  --green-300: #4fd08f;
+  --green-400: #36c27c;
+  --green-500: #1a8a4c;
+  --green-600: #11703c;
+  --green-700: #1d7f48;  /* fundo de botão de sucesso com texto branco (5:1) */
+  --green-800: #18703f;
+  --amber-200: #ffcc66;
+  --amber-300: #f5c04f;
+  --amber-400: #f2b53a;
+  --amber-500: #c98500;
+  --amber-600: #b47800;
+  --amber-700: #875800;
+  --amber-800: #7a4f00;
+  --red-300: #ff8a94;
+  --red-400: #f0525f;
+  --red-500: #d63142;
+  --red-600: #d43546;    /* fundo de botão/contador de perigo com texto branco (4,8:1) */
+  --red-650: #cc2e3e;
+  --red-700: #bd2a3a;
+  --red-750: #b22433;
+  --red-800: #b01f2e;
+  /* grafite (Papo Plus): cinzas neutros, quase sem o azul das superfícies do app — o Plus é azul sobre grafite */
+  --graphite-050: #f6f7f9;
+  --graphite-100: #e9ebef;
+  --graphite-300: #a9b0bc;
+  --graphite-800: #1d2128;
+  --graphite-900: #14171c;
+  --graphite-950: #0a0c0f;
+  --white: #ffffff;
+  --black: #000000;
+
+  /* ------------------------------------------------------------------ 3. semânticos — tema Escuro (padrão) */
+  /* superfícies, da mais funda para a mais alta */
+  --bg-sunken: #080a0f;    /* fundo de campos ao passar o mouse, spoiler */
+  --bg-0: #0b0e14;         /* barra de servidores, fundo de campos */
+  --bg-panel: #0d1118;     /* painéis de baixo da barra lateral (voz conectada, usuário) */
+  --bg-1: #10141c;         /* barra lateral, membros, painéis */
+  --bg-2: #151a23;         /* área de conversa */
+  --bg-elev: #181d27;      /* menus, cartões flutuantes, modais (nível 2 e 3) */
+  --bg-3: #1b212c;         /* cartões e caixas sobre a conversa (nível 1) */
+  --bg-4: #242b38;         /* botões secundários */
+  --bg-5: #2e3646;         /* botões secundários (hover) */
+  --scrim: rgba(4, 6, 10, .74);          /* atrás de modais e gavetas */
+  --scrim-soft: rgba(4, 6, 10, .3);      /* atrás da conversa deslizada no celular */
+  --overlay-strong: rgba(11, 14, 20, .86); /* "solte o arquivo aqui" */
+  --theme-color: #0b0e14;  /* cor da barra do navegador/sistema (meta theme-color) */
+
+  /* camadas de estado (somadas por cima de qualquer superfície) */
+  --hover: rgba(200, 215, 255, .05);
+  --active: rgba(200, 215, 255, .085);
+  --msg-hover: rgba(0, 0, 0, .16);
+  --mix: #fff;             /* cor que "clareia" no hover (no tema claro, escurece) */
+
+  /* linhas e bordas */
+  --line: rgba(200, 215, 255, .07);      /* divisores discretos */
+  --line-2: rgba(200, 215, 255, .11);    /* bordas de cartões e listas */
+  --line-3: rgba(200, 215, 255, .18);    /* bordas em hover */
+  --control-border: #626d84;             /* borda de campos e controles: ≥ 3:1 em todas as superfícies */
+  --control-border-hover: #7b869c;
+  --field-bg: var(--bg-0);               /* fundo de campos de texto e listas de opção (afundado nos temas escuros) */
+
+  /* texto */
+  --text-strong: #f4f7fc;  /* títulos, nomes, valores */
+  --text: #dbe1ec;         /* texto corrido */
+  --muted: #a1aabd;        /* texto secundário */
+  --faint: #828ca0;        /* informação pequena (horas, dicas): ainda ≥ 4,5:1 nas superfícies principais */
+  --disabled: #586174;     /* texto desabilitado (isento de contraste mínimo) */
+  --on-accent: var(--white); /* texto/ícone sobre o azul principal */
+  --on-solid: var(--white);  /* texto/ícone sobre fundos sólidos de sucesso e perigo */
+
+  /* marca */
+  /* marca: os mesmos três azuis do símbolo (img/logo.svg): claro → elétrico → profundo */
+  --brand-primary: var(--blue-500);
+  --brand-secondary: var(--blue-700);
+  --brand-highlight: var(--blue-400);
+  --brand-gradient: linear-gradient(135deg, var(--blue-400) 0%, var(--blue-500) 50%, var(--blue-700) 100%);
+  --brand-glow-1: color-mix(in srgb, var(--blue-500) 24%, transparent);   /* luz de fundo (entrada, boas-vindas) */
+  --brand-glow-2: color-mix(in srgb, var(--blue-700) 20%, transparent);
+  --grid-dot: rgba(200, 215, 255, .05);  /* pontinhos da grade de fundo da entrada */
+  /* filete de luz no alto das superfícies flutuantes (modais, cartão de entrada) */
+  --surface-sheen: linear-gradient(90deg, transparent 8%, color-mix(in srgb, var(--blue-400) 50%, transparent) 50%, transparent 92%) top / 100% 1px no-repeat;
+
+  /* ação (azul principal) */
+  --accent: var(--blue-500);
+  --accent-hover: var(--blue-600);
+  --accent-active: var(--blue-700);
+  --accent-soft: color-mix(in srgb, var(--blue-500) 16%, transparent);
+  --accent-soft-2: color-mix(in srgb, var(--blue-500) 28%, transparent);
+  --accent-soft-3: color-mix(in srgb, var(--blue-500) 36%, transparent);
+  --accent-text: var(--blue-300);       /* texto azul (menções, itens ativos) */
+  --link: var(--blue-300);
+  --selected: color-mix(in srgb, var(--blue-500) 18%, transparent);
+  --flash: color-mix(in srgb, var(--blue-500) 24%, transparent); /* mensagem que se acabou de abrir por link */
+  --btn-sheen: inset 0 1px 0 rgba(255, 255, 255, .14);           /* filete de luz no alto do botão principal */
+
+  /* foco (azul de destaque) */
+  --focus-ring: var(--blue-400);
+  --focus-shadow: 0 0 0 3px color-mix(in srgb, var(--blue-400) 30%, transparent);
+
+  /* retorno: sucesso, alerta, erro, informação.
+     --x: ícones, bordas e indicadores (≥ 3:1) · --x-text: texto (≥ 4,5:1) · --x-solid: fundo com texto branco (≥ 4,5:1)
+     --x-soft: fundo suave de caixas e etiquetas */
+  --success: var(--green-400);
+  --success-text: var(--green-300);
+  --success-solid: var(--green-700);
+  --success-solid-hover: var(--green-800);
+  --success-soft: color-mix(in srgb, var(--green-400) 14%, transparent);
+  --warning: var(--amber-400);
+  --warning-text: var(--amber-300);
+  --warning-soft: color-mix(in srgb, var(--amber-400) 14%, transparent);
+  --danger: var(--red-400);
+  --danger-text: var(--red-300);
+  --danger-solid: var(--red-600);
+  --danger-solid-hover: var(--red-700);
+  --danger-soft: color-mix(in srgb, var(--red-400) 13%, transparent);
+  --danger-soft-2: color-mix(in srgb, var(--red-400) 18%, transparent);
+  --danger-on-media: var(--red-300);    /* ícone vermelho sobre a faixa escura dos vídeos (qualquer tema) */
+  --info: var(--blue-400);
+  --info-text: var(--blue-300);
+  --info-soft: var(--accent-soft);
+
+  /* presença e voz */
+  --status-online: var(--green-400);
+  --status-idle: var(--amber-400);
+  --status-dnd: var(--red-400);
+  --status-offline: #7d879a;
+  --speaking: var(--green-400);
+
+  /* menções (Etapa 12: azul de foco — "isto é com você"; antes, âmbar) */
+  --mention-bg: color-mix(in srgb, var(--blue-500) 9%, transparent);
+  --mention-bg-hover: color-mix(in srgb, var(--blue-500) 13%, transparent);
+  --mention-line: var(--blue-400);
+  --mention-me-bg: color-mix(in srgb, var(--blue-500) 28%, transparent);
+  --mention-me-text: var(--blue-200);
+
+  /* mídia (vídeo, tela, banners e fotos das pessoas): iguais em todos os temas */
+  --media-bg: var(--black);
+  --overlay-media: rgba(5, 7, 11, .72);        /* faixa de nome sobre vídeo: branco ≥ 4,5:1 mesmo sobre vídeo branco */
+  --overlay-media-strong: rgba(5, 7, 11, .85);
+  --overlay-banner-top: rgba(0, 0, 0, .55);    /* topo escurecido do banner do servidor, sob o nome */
+  --text-shadow-media: 0 1px 3px rgba(0, 0, 0, .7);
+  --on-media: var(--white);
+  --warning-on-media: var(--amber-300);         /* aviso sobre a faixa escura dos vídeos (qualquer tema) */
+  /* Friend-PC (Etapa 10): ponteiros e marcações sobre a tela compartilhada. Uma cor por pessoa (até 6), legíveis
+     sobre qualquer imagem graças ao contorno escuro (--annot-halo); iguais em todos os temas, como a mídia. */
+  --annot-1: var(--blue-400);
+  --annot-2: var(--amber-300);
+  --annot-3: var(--green-300);
+  --annot-4: var(--red-300);
+  --annot-5: var(--indigo-300);
+  --annot-6: var(--graphite-050);
+  --annot-halo: var(--overlay-media-strong);
+  --lightbox-bg: rgba(4, 6, 10, .92);
+  --shade-1: rgba(0, 0, 0, .22);               /* escurecer levemente o que está sobre um fundo colorido */
+
+  /* peças avulsas */
+  --tooltip-bg: #05070b;
+  --tooltip-fg: var(--text-strong);
+  --code-bg: var(--bg-0);
+  --code-fg: var(--text);
+  --shimmer: rgba(255, 255, 255, .05);
+  --scroll-thumb: rgba(200, 215, 255, .12);
+  --scroll-thumb-hover: rgba(200, 215, 255, .2);
+  --selection-bg: color-mix(in srgb, var(--blue-500) 45%, transparent);
+  --selection-fg: var(--white);
+  --knob: var(--white);                        /* bolinha de interruptores e controles deslizantes */
+  --switch-off: var(--control-border);
+  --switch-on: var(--accent);
+  --tile-glow: 22%;                            /* quanto da cor da pessoa tinge o bloco sem vídeo na chamada */
+  --rail-edge: inset -1px 0 0 var(--line);     /* filete entre a barra de servidores e a barra lateral (moldura) */
+  --dock-bg: var(--bg-2);                      /* doca (servidores + você), Etapa 12: cartão irmão do palco, sobre a moldura */
+  --mask-fade: linear-gradient(to bottom, var(--black), transparent 85%);
+  /* Papo Plus: identidade própria em azul e grafite (a mesma família do azul de ação, sem cor nova).
+     --plus-bg/--plus-bg-2 são as duas pontas do painel grafite; o texto sobre elas é medido nos testes. */
+  --plus-1: var(--blue-400);
+  --plus-2: var(--blue-600);
+  --plus-solid-1: var(--blue-500);
+  --plus-solid-2: var(--blue-700);
+  --plus-gradient: linear-gradient(135deg, var(--plus-1), var(--plus-2));
+  --plus-gradient-solid: linear-gradient(135deg, var(--plus-solid-1), var(--plus-solid-2)); /* com texto branco */
+  --plus-ring: var(--blue-300);
+  --plus-text: var(--blue-300);
+  --plus-bg: var(--graphite-800);
+  --plus-bg-2: var(--graphite-900);
+  --plus-surface: linear-gradient(155deg, var(--plus-bg) 0%, var(--plus-bg-2) 70%);
+  --plus-glow: color-mix(in srgb, var(--blue-500) 34%, transparent);   /* luz azul atrás da prévia */
+  --plus-line: color-mix(in srgb, var(--blue-400) 40%, transparent);   /* filete e contorno do painel */
+  --plus-sheen: linear-gradient(90deg, transparent 6%, var(--plus-line) 50%, transparent 94%) top / 100% 1px no-repeat;
+  /* vitrine das prévias (molduras, cores de nome, selo): grafite escuro nos TRÊS temas, para que as cores de nome e
+     as molduras apareçam como no app escuro; o texto dentro dela usa só estes três tokens */
+  --plus-stage-bg: var(--graphite-900);
+  --plus-stage: linear-gradient(160deg, var(--graphite-800) 0%, var(--graphite-900) 55%, var(--graphite-950) 100%);
+  --plus-stage-text: var(--graphite-050);
+  --plus-stage-muted: var(--graphite-300);
+  --plus-stage-accent: var(--blue-300);
+  --plus-stage-line: color-mix(in srgb, var(--graphite-300) 18%, transparent);
+
+  /* argola da bolinha de presença sobre fundos com hover (mistura do fundo com o hover) */
+  --ring-side-hover: color-mix(in srgb, var(--bg-1), var(--mix) 5%);
+  --ring-side-selected: color-mix(in srgb, var(--bg-1), var(--accent) 18%); /* item selecionado da lateral (fundo --selected) */
+  --ring-main-hover: color-mix(in srgb, var(--bg-2), var(--mix) 5%);
+  --ring-panel-hover: color-mix(in srgb, var(--bg-panel), var(--mix) 8.5%);
+  --ring-selected: color-mix(in srgb, var(--bg-elev), var(--accent) 18%);
+
+  /* sombras e elevação.
+     Nível 0: superfícies da estrutura (bg-0, bg-1, bg-2) · nível 1: cartões (bg-3, --shadow-1)
+     nível 2: flutuantes leves (barra de ações, dicas: bg-elev + --shadow-2) · nível 3: menus, modais, avisos (bg-elev + --shadow-3) */
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, .35);
+  --shadow-2: 0 6px 18px rgba(0, 0, 0, .32), 0 0 0 1px rgba(200, 215, 255, .05);
+  --shadow-3: 0 18px 50px rgba(0, 0, 0, .5), 0 0 0 1px rgba(200, 215, 255, .06);
+  --shadow-drawer: -1px 0 0 var(--line), -12px 0 32px rgba(0, 0, 0, .4);
+  --shadow-knob: 0 1px 4px rgba(0, 0, 0, .45);
+
+  /* ------------------------------------------------------------------ 4. escalas (iguais em todos os temas) */
+  /* tipografia: Inter, com a do sistema de reserva enquanto carrega */
+  --font: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-display: "Inter", "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: "Cascadia Mono", Consolas, "Liberation Mono", Menlo, monospace;
+  --fs-2xs: 10.5px;  /* etiquetas em caixa-alta, contadores */
+  --fs-xs: 12px;     /* informação pequena: horas, dicas e etiquetas curtas (títulos e rótulos usam --fs-sm, em caixa normal) */
+  --fs-sm: 13px;     /* texto secundário, botões pequenos */
+  --fs: 14.5px;      /* texto da interface, botões */
+  --fs-md: 15.5px;   /* subtítulos, itens de navegação */
+  --fs-lg: 18px;     /* títulos de bloco e de modal */
+  --fs-xl: 22px;     /* títulos de tela */
+  --fs-2xl: 28px;    /* destaque (boas-vindas do canal, apresentação) */
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+  --fw-bold: 700;
+  --fw-heavy: 800;
+  --lh-tight: 1.2;
+  --lh-snug: 1.3;
+  --lh: 1.4;          /* interface */
+  --lh-text: 1.45;    /* texto corrido: mensagens, descrições */
+  --lh-relaxed: 1.6;  /* textos longos (termos, ajuda) */
+  --ls-tight: -.022em;   /* títulos grandes: a Inter fica mais firme com espaçamento negativo */
+  --ls-snug: -.012em;    /* títulos médios */
+  --ls-caps: .05em;      /* rótulos em caixa-alta */
+  /* estilos de texto prontos (use com "font:"; o espaçamento entre letras vai à parte) */
+  --type-display: var(--fw-bold) var(--fs-2xl)/var(--lh-tight) var(--font-display);
+  --type-title: var(--fw-bold) var(--fs-xl)/var(--lh-snug) var(--font-display);
+  --type-heading: var(--fw-bold) var(--fs-lg)/var(--lh-snug) var(--font-display);
+  --type-subheading: var(--fw-semibold) var(--fs-md)/var(--lh-snug) var(--font);
+  --type-body: var(--fw-regular) var(--fs)/var(--lh) var(--font);
+  --type-secondary: var(--fw-regular) var(--fs-sm)/var(--lh) var(--font);
+  --type-caption: var(--fw-medium) var(--fs-xs)/var(--lh-snug) var(--font);
+  --type-overline: var(--fw-bold) var(--fs-xs)/var(--lh-snug) var(--font);
+  --type-button: var(--fw-semibold) var(--fs)/var(--lh-tight) var(--font);
+  --type-button-sm: var(--fw-semibold) var(--fs-sm)/var(--lh-tight) var(--font);
+
+  /* espaço (base de 4px; meios-passos para ajustes finos) */
+  --space-0-5: 2px;
+  --space-1: 4px;
+  --space-1-5: 6px;
+  --space-2: 8px;
+  --space-2-5: 10px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+
+  /* forma */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-2xl: 22px;
+  --radius-full: 999px;
+  --border-w: 1px;
+  --border-w-strong: 2px;
+
+  /* tamanhos de controle */
+  --control-h-xs: 24px;
+  --control-h-sm: 32px;
+  --control-h: 38px;
+  --control-h-lg: 44px;
+
+  /* camadas (z-index) */
+  --z-raised: 3;
+  --z-drawer: 60;
+  --z-settings: 400;
+  --z-modal: 500;
+  --z-popover: 1000;
+  --z-tooltip: 2000;
+  --z-lightbox: 2500;
+  --z-toast: 3000;
+  --z-banner: 9999;
+
+  /* movimento */
+  --ease: cubic-bezier(.2, .8, .2, 1);       /* padrão */
+  --ease-out: cubic-bezier(.16, 1, .3, 1);   /* entradas */
+  --ease-in: cubic-bezier(.4, 0, 1, 1);      /* saídas */
+  --t-fast: 110ms;   /* hover, cor */
+  --t: 170ms;        /* abrir/fechar pequenos */
+  --t-slow: 260ms;   /* modais, painéis */
+
+  /* ambiente e preferências de Aparência (appearance.js muda --zoom e --chat-fs na raiz) */
+  --zoom: 1;               /* escala da interface; as alturas em vh são divididas por ela */
+  --chat-fs: 15px;         /* tamanho da fonte das mensagens */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+
+  /* estados */
+  --focus-width: 2px;
+  --focus-offset: 2px;
+  --disabled-opacity: .5;
+  --disabled-cursor: not-allowed;
+
+  color-scheme: dark;
+}
+
+/* Animações: com "reduzir movimento" (do sistema ou escolhido em Aparência) as durações vão a zero.
+   O que se move continua aparecendo, só que sem a transição (regra completa em components.css). */
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="full"]) { --t-fast: 0ms; --t: 0ms; --t-slow: 0ms; }
+}
+:root[data-motion="reduce"] { --t-fast: 0ms; --t: 0ms; --t-slow: 0ms; }
+
+/* ------------------------------------------------------------------ tema Meia-noite */
+/* O mesmo visual, quase preto (bom em telas OLED e à noite). */
+[data-theme="darker"] {
+  --bg-sunken: #000000;
+  --bg-0: #000000;
+  --bg-panel: #040609;
+  --bg-1: #07090d;
+  --bg-2: #0b0e13;
+  --bg-elev: #0f1219;
+  --bg-3: #12161e;
+  --bg-4: #1b212c;
+  --bg-5: #252c3a;
+  --scrim: rgba(0, 0, 0, .8);
+  --overlay-strong: rgba(0, 0, 0, .88);
+  --theme-color: #000000;
+  --msg-hover: rgba(200, 215, 255, .025);
+  --line: rgba(200, 215, 255, .075);
+  --line-2: rgba(200, 215, 255, .115);
+  --control-border: #5a657b;
+  --control-border-hover: #737e94;
+  --tooltip-bg: #1b212c;   /* no fundo preto, a dica precisa ser mais clara que ele */
+  --plus-bg: var(--graphite-900);
+  --plus-bg-2: var(--graphite-950);
+}
+
+/* ------------------------------------------------------------------ tema Claro */
+/* Superfícies claras e frias, o mesmo azul de ação; textos escuros com contraste AA. */
+[data-theme="light"] {
+  color-scheme: light;
+  --bg-sunken: #d7dde6;
+  --bg-0: #e3e7ee;
+  --bg-panel: #e7ebf1;
+  --bg-1: #eef1f5;
+  --bg-2: #ffffff;
+  --bg-elev: #ffffff;
+  --bg-3: #f3f5f8;
+  --bg-4: #e4e8ee;
+  --bg-5: #d7dde6;
+  --scrim: rgba(12, 17, 27, .45);
+  --scrim-soft: rgba(12, 17, 27, .18);
+  --overlay-strong: rgba(238, 241, 245, .9);
+  --theme-color: #e3e7ee;
+  --hover: rgba(15, 25, 45, .05);
+  --active: rgba(15, 25, 45, .09);
+  --msg-hover: rgba(15, 25, 45, .035);
+  --mix: #000;
+  --line: rgba(15, 25, 45, .08);
+  --line-2: rgba(15, 25, 45, .13);
+  --line-3: rgba(15, 25, 45, .22);
+  --control-border: #737d91;
+  --control-border-hover: #5b6578;
+  --field-bg: var(--bg-2);               /* no claro o campo é branco: a borda (≥ 3:1) é o que marca o limite */
+  --text-strong: #0c111b;
+  --text: #253042;
+  --muted: #4d586b;
+  --faint: #5b6578;
+  --disabled: #a3abba;
+  --brand-glow-1: color-mix(in srgb, var(--blue-500) 14%, transparent);
+  --brand-glow-2: color-mix(in srgb, var(--blue-700) 12%, transparent);
+  --grid-dot: rgba(15, 25, 45, .07);
+  --surface-sheen: none;
+  --accent-soft: color-mix(in srgb, var(--blue-500) 10%, transparent);
+  --accent-soft-2: color-mix(in srgb, var(--blue-500) 18%, transparent);
+  --accent-soft-3: color-mix(in srgb, var(--blue-500) 26%, transparent);
+  --accent-text: var(--blue-700);
+  --link: var(--blue-700);
+  --selected: color-mix(in srgb, var(--blue-500) 12%, transparent);
+  --focus-ring: var(--blue-600);
+  --focus-shadow: 0 0 0 3px color-mix(in srgb, var(--blue-500) 22%, transparent);
+  --success: var(--green-500);
+  --success-text: var(--green-600);
+  --success-soft: color-mix(in srgb, var(--green-500) 11%, transparent);
+  --warning: var(--amber-600);          /* ícones e bordas de alerta: ≥ 3:1 nas superfícies claras */
+  --warning-text: var(--amber-700);
+  --warning-soft: color-mix(in srgb, var(--amber-500) 13%, transparent);
+  --danger: var(--red-500);
+  --danger-text: var(--red-800);
+  --danger-solid: var(--red-650);
+  --danger-solid-hover: var(--red-750);
+  --danger-soft: color-mix(in srgb, var(--red-500) 9%, transparent);
+  --danger-soft-2: color-mix(in srgb, var(--red-500) 14%, transparent);
+  --info: var(--blue-600);
+  --info-text: var(--blue-700);
+  --status-online: var(--green-500);
+  --status-idle: var(--amber-600);
+  --status-dnd: var(--red-500);
+  --status-offline: #768094;
+  --speaking: var(--green-500);
+  --mention-bg: color-mix(in srgb, var(--blue-500) 7%, transparent);
+  --mention-bg-hover: color-mix(in srgb, var(--blue-500) 11%, transparent);
+  --mention-line: var(--blue-600);
+  --mention-me-bg: color-mix(in srgb, var(--blue-500) 16%, transparent);
+  --mention-me-text: var(--blue-700);
+  --tooltip-bg: #121722;
+  --tooltip-fg: var(--white);
+  --code-bg: #f4f6fa;
+  --code-fg: #1d2535;
+  --shimmer: rgba(255, 255, 255, .6);
+  --scroll-thumb: rgba(15, 25, 45, .18);
+  --scroll-thumb-hover: rgba(15, 25, 45, .3);
+  --selection-bg: color-mix(in srgb, var(--blue-500) 25%, transparent);
+  --selection-fg: currentColor;
+  --tile-glow: 12%;
+  --rail-edge: inset -1px 0 0 var(--line);     /* redeclarado: vale também na miniatura do tema (Aparência) */
+  --ring-side-selected: color-mix(in srgb, var(--bg-1), var(--accent) 12%);
+  --plus-1: var(--blue-600);
+  --plus-2: var(--blue-700);
+  --plus-ring: var(--blue-600);
+  --plus-text: var(--blue-700);
+  --plus-bg: var(--graphite-100);
+  --plus-bg-2: var(--graphite-050);
+  --plus-glow: color-mix(in srgb, var(--blue-500) 14%, transparent);
+  --plus-line: color-mix(in srgb, var(--blue-600) 32%, transparent);
+  --shadow-1: 0 1px 2px rgba(16, 24, 40, .12);
+  --shadow-2: 0 6px 18px rgba(16, 24, 40, .12), 0 0 0 1px rgba(16, 24, 40, .06);
+  --shadow-3: 0 18px 50px rgba(16, 24, 40, .18), 0 0 0 1px rgba(16, 24, 40, .07);
+  --shadow-drawer: -1px 0 0 var(--line), -12px 0 32px rgba(16, 24, 40, .18);
+  --shadow-knob: 0 1px 3px rgba(16, 24, 40, .35);
+}

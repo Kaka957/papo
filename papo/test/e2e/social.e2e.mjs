@@ -83,7 +83,7 @@ try {
   check('coluna "Ativo agora" mostra a atividade do amigo', (await b.locator('.active-now .now-card').count()) === 1);
   await shot(b, 'amigos-ativo-agora');
   await b.click('[data-testid="tab-all"]');
-  check('aba "Todos" agrupa por presença', (await b.textContent('.friends-list')).includes('Online — 1'));
+  check('aba "Todos" agrupa por presença (nome do grupo + contador)', await b.evaluate(() => [...document.querySelectorAll('.friends-list .friends-count')].some((e) => e.firstChild?.textContent === 'Online' && e.querySelector('.members-count')?.textContent === '1')));
   await b.fill('[data-testid="friends-search"]', 'zzz-ninguem');
   check('busca na lista de amigos filtra', (await b.locator('.friends-list .friend-row').count()) === 0 && (await b.textContent('.friends-list')).includes('Nenhum amigo encontrado'));
   await b.fill('[data-testid="friends-search"]', 'ana soc');

@@ -3,7 +3,7 @@
 import crypto from 'node:crypto';
 import { config } from './config.js';
 import { emitToUsers, emitToConn, onConnClose } from './realtime.js';
-import { channelAudience } from './model.js';
+import { channelAudience, channelMemberPerms, CHANNEL_PERM } from './model.js';
 
 const rooms = new Map();    // channelId -> { channel, users: Map(userId -> state) }
 const userRoom = new Map(); // userId -> channelId
@@ -12,8 +12,19 @@ function publicState(s) {
   return {
     userId: s.userId, channelId: s.channelId, muted: s.muted, deafened: s.deafened,
     video: s.video, screen: s.screen, camStream: s.camStream, screenStream: s.screenStream, joinedAt: s.joinedAt,
+    // Friend-PC (Etapa 10): som do computador sendo enviado, interação liberada pelo dono da tela, quem ele bloqueou
+    // e o tipo do que está compartilhando. Só têm valor enquanto `screen` está ligado.
+    screenAudio: s.screenAudio, screenInteract: s.screenInteract, screenBlocked: s.screenBlocked, screenSurface: s.screenSurface,
   };
 }
+
+/** O que é compartilhado: tela inteira, janela, aba do navegador ou desconhecido. */
+export const SCREEN_SURFACES = new Set(['monitor', 'window', 'browser']);
+/** No máximo 10 pessoas bloqueadas por transmissão (a sala tem no máximo 6). */
+export const MAX_SCREEN_BLOCKED = 10;
+const cleanIds = (v) => (Array.isArray(v) ? [...new Set(v.filter((x) => Number.isSafeInteger(x) && x > 0))].slice(0, MAX_SCREEN_BLOCKED) : []);
+/** Sem tela, nada da sessão Friend-PC sobra (som, interação, bloqueios). */
+function clearShare(s) { s.screenAudio = false; s.screenInteract = false; s.screenBlocked = []; s.screenSurface = ''; }
 
 // A lista de quem recebe vem do banco (assíncrona). Uma fila por canal mantém a ORDEM dos avisos
 // (entrou → mutou → saiu) mesmo que as consultas terminem fora de ordem.
@@ -39,6 +50,18 @@ export function roomUsers(channelId) {
   return r ? [...r.users.values()].map(publicState) : [];
 }
 export function roomSize(channelId) { return rooms.get(channelId)?.users.size || 0; }
+
+/**
+ * Quantas pessoas cabem numa sala. As chamadas são em malha (cada participante envia áudio/vídeo direto para
+ * todos os outros), então `config.maxVoicePerRoom` é um limite TÉCNICO que vale para todo mundo, inclusive para
+ * quem tem "ignorar limite": essa permissão só passa por cima do limite escolhido para o canal.
+ */
+export function roomLimits(channel) {
+  if (channel.type === 'dm') return { hard: 2, channel: 2 };
+  const hard = config.maxVoicePerRoom;
+  const own = Number(channel.user_limit) > 0 ? Math.min(Number(channel.user_limit), hard) : hard;
+  return { hard, channel: own };
+}
 
 /** Estados de voz de vários canais (para o carregamento inicial). */
 export function statesForChannels(channelIds) {
@@ -68,14 +91,16 @@ export function join(channel, userId, connId, opts = {}) {
       s.muted = !!opts.muted;
       s.deafened = !!opts.deafened;
       s.video = false; s.screen = false; s.camStream = null; s.screenStream = null;
+      clearShare(s); // a transmissão morreu com a página antiga: nada de interação ou som "fantasma"
       broadcast(room, userId, s);
     }
     if (rtcSession) s.rtcSession = rtcSession;
     return { rejoined: true, participants: roomUsers(channel.id), state: publicState(s) };
   }
   let room = rooms.get(channel.id);
-  const limitN = channel.type === 'dm' ? 2 : (channel.user_limit > 0 ? channel.user_limit : config.maxVoicePerRoom);
-  if (room && room.users.size >= limitN && !opts.bypassLimit) return { full: true };
+  const lim = roomLimits(channel);
+  if (room && room.users.size >= lim.hard) return { full: true, hardLimit: lim.hard };
+  if (room && room.users.size >= lim.channel && !opts.bypassLimit) return { full: true };
   if (prev != null) {
     // Estava em outra sala por OUTRA conexão (outra aba/aparelho): ela é avisada para encerrar a chamada lá.
     const old = rooms.get(prev)?.users.get(userId);
@@ -90,6 +115,7 @@ export function join(channel, userId, connId, opts = {}) {
     userId, channelId: channel.id, connId, rtcSession,
     muted: !!opts.muted, deafened: !!opts.deafened, video: false, screen: false,
     camStream: null, screenStream: null, joinedAt: Date.now(),
+    screenAudio: false, screenInteract: false, screenBlocked: [], screenSurface: '',
   };
   room.users.set(userId, state);
   userRoom.set(userId, channel.id);
@@ -121,6 +147,11 @@ export function update(userId, patch) {
   if ('screen' in patch) s.screen = !!patch.screen;
   if ('camStream' in patch) s.camStream = streamId(patch.camStream);
   if ('screenStream' in patch) s.screenStream = streamId(patch.screenStream);
+  if ('screenAudio' in patch) s.screenAudio = !!patch.screenAudio;
+  if ('screenInteract' in patch) s.screenInteract = !!patch.screenInteract;
+  if ('screenBlocked' in patch) s.screenBlocked = cleanIds(patch.screenBlocked).filter((id) => id !== userId);
+  if ('screenSurface' in patch) s.screenSurface = SCREEN_SURFACES.has(patch.screenSurface) ? patch.screenSurface : '';
+  if (!s.screen) clearShare(s);
   broadcast(rooms.get(s.channelId), userId, s);
   return publicState(s);
 }
@@ -150,6 +181,37 @@ export function kickUserFromServer(userId, serverId) {
   if (r && r.channel.server_id === serverId) {
     emitToConn(r.users.get(userId).connId, 'voice_kicked', { channelId: cid });
     leave(userId);
+  }
+}
+
+/**
+ * As permissões de um servidor mudaram (regras de um canal, cargo de alguém, transferência de dono): quem está
+ * numa sala de voz desse servidor e não pode mais VER ou ENTRAR no canal sai da chamada na hora. Sem isto a
+ * pessoa continuava ouvindo (e recebendo os avisos da sala) mesmo depois de perder o acesso.
+ * Quem continua na sala mas perdeu "falar", "câmera" ou "tela" fica mudo / sem câmera / sem tela no estado da sala
+ * (o app da pessoa recebe a nova permissão pela estrutura do servidor e desliga o microfone, a câmera ou a tela).
+ */
+export async function enforceServerAccess(serverId) {
+  const NEED = CHANNEL_PERM.VIEW_CHANNEL | CHANNEL_PERM.CONNECT;
+  for (const [cid, room] of [...rooms]) {
+    if (room.channel.server_id !== serverId) continue;
+    const perms = await channelMemberPerms(room.channel);
+    for (const uid of [...room.users.keys()]) {
+      const s = room.users.get(uid);
+      if (!s || userRoom.get(uid) !== cid) continue;
+      const bits = perms.get(uid) ?? 0;
+      if ((bits & NEED) !== NEED) {
+        emitToConn(s.connId, 'voice_kicked', { channelId: cid, reason: 'perms' });
+        leave(uid);
+        continue;
+      }
+      const patch = {};
+      if (!s.muted && !(bits & CHANNEL_PERM.SPEAK)) patch.muted = true;
+      if (s.video && !(bits & CHANNEL_PERM.VIDEO)) { patch.video = false; patch.camStream = null; }
+      // Sem "tela": a transmissão termina e, com ela, o som do computador, a interação e os bloqueios (update limpa).
+      if (s.screen && !(bits & CHANNEL_PERM.STREAM)) { patch.screen = false; patch.screenStream = null; }
+      if (Object.keys(patch).length) update(uid, patch);
+    }
   }
 }
 

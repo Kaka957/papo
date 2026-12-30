@@ -4,22 +4,31 @@
 // (proprietário > administradores > contas) também é conferida lá. Os botões que este arquivo esconde para quem não
 // pode usá-los são só conveniência: o servidor recusa a ação de qualquer jeito.
 // Não há senha, token nem chave aqui: a autorização é a sessão da própria conta.
-import { h, icon, clear, fmtLongDate, fmtFull } from './dom.js';
+import { h, icon, clear, append, fmtLongDate, fmtFull } from './dom.js';
 import { GET, POST, fileUrl } from './api.js';
 import { avatarEl, toast, confirmDialog, modal } from './ui.js';
 import { S } from './state.js';
 
 const DAY = 86400_000;
-const USER_FILTERS = [['all', 'Todas as contas'], ['plus', 'Com Plus ativo'], ['expiring', 'Plus vence em 7 dias'], ['expired', 'Plus vencido'], ['banned', 'Banidas'], ['admins', 'Administradores']];
+const USER_FILTERS = [['all', 'Todas as contas'], ['plus', 'Com Plus ativo'], ['expiring', 'Plus vence em 7 dias'], ['expired', 'Plus vencido'], ['banned', 'Banidas'], ['admins', 'Administradores'], ['moderators', 'Moderadores do Papo']];
 const PLUS_FILTERS = [['plus', 'Com Plus ativo'], ['expiring', 'Vencem em 7 dias'], ['expired', 'Plus vencido']];
-const ACTION_LABEL = { grant: 'Concedido', extend: 'Estendido', set: 'Data definida', revoke: 'Removido' };
+const ACTION_LABEL = {
+  grant: 'Concedido', extend: 'Estendido', set: 'Data definida', revoke: 'Removido',
+  paid: 'Pagamento aprovado', refund: 'Pagamento reembolsado', chargeback: 'Pagamento contestado',
+};
+const PAY_LABEL = { pending: 'aguardando', declined: 'recusado', canceled: 'cancelado', approved: 'aprovado', refunded: 'reembolsado', chargeback: 'contestado' };
+const SUB_LABEL = { pending: 'aguardando o primeiro pagamento', active: 'ativa', paused: 'pausada pelo provedor', canceled: 'renovação cancelada', ended: 'encerrada' };
+const brl = (cents, currency = 'BRL') => new Intl.NumberFormat('pt-BR', { style: 'currency', currency }).format(cents / 100);
 const SOURCE_LABEL = { admin: 'painel', cli: 'linha de comando', payment: 'pagamento' };
 const LOG_LABEL = {
   'plus-grant': 'Plus concedido', 'plus-extend': 'Plus estendido', 'plus-set': 'Plus: data definida', 'plus-revoke': 'Plus removido', plus: 'Papo Plus',
   ban: 'Banimento', unban: 'Banimento retirado', delete: 'Conta excluída', admin: 'Cargo de administrador',
   'admin-add': 'Tornou-se administrador', 'admin-remove': 'Deixou de ser administrador', 'alerta-revisado': 'Alerta revisado',
+  'moderator-add': 'Tornou-se moderador do Papo', 'moderator-remove': 'Deixou de ser moderador do Papo',
+  'denuncia-analise': 'Denúncia: análise assumida', 'denuncia-devolvida': 'Denúncia devolvida à fila', 'denuncia-resolvida': 'Denúncia resolvida',
+  'denuncia-rejeitada': 'Denúncia rejeitada', 'denuncia-reaberta': 'Denúncia reaberta',
 };
-const LOG_FILTERS = [['', 'Todas as ações'], ['plus', 'Papo Plus'], ['ban', 'Banimentos'], ['unban', 'Banimentos retirados'], ['delete', 'Exclusões'], ['admin', 'Cargos'], ['alerta', 'Alertas revisados']];
+const LOG_FILTERS = [['', 'Todas as ações'], ['plus', 'Papo Plus'], ['ban', 'Banimentos'], ['unban', 'Banimentos retirados'], ['delete', 'Exclusões'], ['admin', 'Cargos de administrador'], ['moderator', 'Moderadores do Papo'], ['denuncia', 'Denúncias'], ['alerta', 'Alertas revisados']];
 const RESULT_LABEL = { ok: 'concluída', negado: 'negada', erro: 'erro' };
 const EVENT_LABEL = {
   cadastro_bloqueado: 'Cadastro bloqueado: aparelho usado por conta banida',
@@ -41,7 +50,7 @@ const statusClass = (p) => (p?.active ? (p.permanent || p.daysLeft > 7 ? 'on' : 
 const untilText = (ms) => (ms >= 253402300799000 ? 'permanente' : ms ? fmtLongDate(ms) : '—');
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const banText = (b) => (b.permanent ? 'Permanente' : `${plural(b.days, 'dia', 'dias')} · até ${fmtFull(b.until)}`);
-const roleOf = (u) => (u.owner ? 'Proprietário' : u.admin ? 'Administrador' : null);
+const roleOf = (u) => (u.owner ? 'Proprietário' : u.admin ? 'Administrador' : u.moderator ? 'Moderador do Papo' : null);
 const chip = (text, cls) => h('span', { class: ['plus-chip', cls], text });
 const err = () => h('p', { class: 'form-error', attrs: { role: 'alert' } });
 const loadingText = () => h('p', { class: 'muted small', text: 'Carregando…' });
@@ -63,7 +72,8 @@ function permits(u, action) {
   return null;
 }
 
-export function renderAdminTab(root) {
+/** showSettings: troca de seção nas configurações (ex.: abrir a central de denúncias). params.userId abre uma conta direto. */
+export function renderAdminTab(root, showSettings = null, params = null) {
   const TABS = [
     ['overview', 'Visão geral', 'compass'], ['users', 'Usuários', 'users'], ['plus', 'Papo Plus', 'star'],
     ['bans', 'Banimentos', 'lock'], ['delete', 'Exclusão de contas', 'trash'], ['history', 'Histórico', 'file'], ['security', 'Segurança', 'shield'],
@@ -159,7 +169,8 @@ export function renderAdminTab(root) {
         stat('Contas', o.users, () => show('users')), stat('Novas em 7 dias', o.newWeek), stat('Ativas em 24 h', o.activeDay),
         stat('Plus ativos', o.plusActive, () => show('plus')), stat('Plus permanentes', o.plusPermanent),
         stat('Plus vencem em 7 dias', o.plusExpiringWeek, () => show('plus')),
-        stat('Banidas agora', o.banned, () => show('bans')), stat('Alertas abertos', o.securityOpen, () => show('security')));
+        stat('Banidas agora', o.banned, () => show('bans')), stat('Alertas abertos', o.securityOpen, () => show('security')),
+        stat('Denúncias pendentes', o.reportsPending ?? 0, showSettings ? () => showSettings('denuncias') : null));
       if (!o.me.ownerConfigured) {
         warn.append(h('div', { class: 'info-box warn', attrs: { 'data-testid': 'admin-owner-warning' } }, h('strong', { text: 'Proprietário não definido. ' }),
           'Defina a conta proprietária no servidor (variável OWNER_USER_ID com o ID da conta, ou o comando "npm run admin -- tornar-dono <usuario>"). ',
@@ -178,6 +189,7 @@ export function renderAdminTab(root) {
         a.target ? h('span', {}, ' · ', a.targetId && !/^conta excluída/.test(a.target)
           ? h('button', { class: 'btn link inline', type: 'button', text: a.target, on: { click: () => openDetail(a.targetId) } })
           : h('span', { text: a.target })) : null,
+        a.caseId && showSettings ? h('span', {}, ' · ', h('button', { class: 'btn link inline', type: 'button', text: `denúncia #${a.caseId}`, on: { click: () => showSettings('denuncias', { params: { caseId: a.caseId } }) } })) : null,
         a.result !== 'ok' ? chip(RESULT_LABEL[a.result] || a.result, 'off') : null),
       h('div', { class: 'muted small', text: `${fmtFull(a.createdAt)} · por ${a.admin}${a.detail ? ' · ' + a.detail : ''}` }),
       a.reason ? h('div', { class: 'small admin-history-note', text: 'Motivo: ' + a.reason }) : null))));
@@ -190,9 +202,12 @@ export function renderAdminTab(root) {
       h('h3', { text: 'Como o Papo Plus funciona' }),
       h('p', { class: 'muted', text: 'O Plus libera benefícios na conta enquanto estiver ativo. Os limites são conferidos pelo servidor em cada envio, então valem no site, no aplicativo e na API.' }),
       perks,
-      h('div', { class: 'info-box' }, h('strong', { text: 'Pagamentos: ' }),
-        'ainda não há cobrança integrada. Por enquanto o Plus é concedido por aqui (ou pela linha de comando do servidor), por um número de dias, até uma data ou de forma permanente. ',
-        'Quando houver um meio de pagamento, ele usará este mesmo registro (origem "pagamento" no histórico).'),
+      S.billing?.available
+        ? h('div', { class: 'info-box' }, h('strong', { text: 'Pagamentos: ' }),
+          'a assinatura pelo aplicativo está ligada. Cada pagamento confirmado pelo provedor soma um período pago, separado da concessão da equipe — vale o maior. ',
+          'Reembolso ou contestação tiram só o período daquele pagamento; a concessão da equipe nunca é afetada. Pagamentos não são alterados por aqui.')
+        : h('div', { class: 'info-box' }, h('strong', { text: 'Pagamentos: ' }),
+          'a assinatura pelo aplicativo ainda não está disponível (nenhum provedor de pagamento configurado no servidor). Por enquanto o Plus é concedido por aqui (ou pela linha de comando do servidor), por um número de dias, até uma data ou de forma permanente.'),
       h('p', { class: 'muted small', text: 'Para conceder, remover ou mudar o prazo, abra a conta na lista abaixo.' })));
     userList(body, { filters: PLUS_FILTERS, intro: h('h4', { text: 'Contas com Plus' }) });
     try {
@@ -246,7 +261,7 @@ export function renderAdminTab(root) {
 
   // ------------------------------------------------------------ histórico administrativo (só leitura)
   function historyTab() {
-    const state = { action: '', offset: 0, rows: [], hasMore: false };
+    const state = { action: '', offset: 0, rows: [], hasMore: false, seq: 0 };
     const list = h('div', {});
     const more = h('button', { class: 'btn secondary small hidden', type: 'button', text: 'Carregar mais', on: { click: () => load(true) } });
     const sel = h('select', { class: 'input admin-filter', attrs: { 'aria-label': 'Filtrar ações', 'data-testid': 'admin-log-filter' } }, LOG_FILTERS.map(([v, t]) => h('option', { value: v, text: t })));
@@ -255,13 +270,15 @@ export function renderAdminTab(root) {
       h('p', { class: 'muted', text: 'Registro protegido: ninguém consegue alterar ou apagar estas linhas pelo Papo. Tentativas negadas também aparecem aqui.' }),
       h('div', { class: 'admin-search' }, sel), list, more));
     async function load(append = false) {
+      const seq = ++state.seq; // trocar o filtro antes de a carga anterior voltar: só a última resposta vale
       if (!append) { state.offset = 0; state.rows = []; clear(list).append(loadingText()); }
       try {
         const r = await GET(`/api/admin/actions?offset=${state.offset}${state.action ? '&action=' + state.action : ''}`);
+        if (seq !== state.seq) return;
         state.rows.push(...r.actions); state.offset += r.actions.length; state.hasMore = r.hasMore;
         drawActions(list, state.rows, 'Nenhuma ação neste filtro.');
         more.classList.toggle('hidden', !state.hasMore);
-      } catch (e) { clear(list).append(h('p', { class: 'form-error', text: e.message })); }
+      } catch (e) { if (seq === state.seq) clear(list).append(h('p', { class: 'form-error', text: e.message })); }
     }
     load();
   }
@@ -317,7 +334,7 @@ export function renderAdminTab(root) {
   const backBtn = () => h('button', { class: 'btn link small admin-back', type: 'button', on: { click: () => show(current) } }, icon('chevronLeft', 16), 'Voltar');
 
   function drawDetail(d, focus = null) {
-    const { user: u, history, ban, bans, signals, actions } = d;
+    const { user: u, history, ban, bans, signals, actions, billing } = d;
     const p = u.plus;
     const sections = [];
     const role = roleOf(u);
@@ -346,8 +363,9 @@ export function renderAdminTab(root) {
       u.id === S.me.id ? h('p', { class: 'muted small', text: 'Esta é a sua conta.' }) : null));
 
     sections.push(banSection(u, ban, bans));
-    sections.push(plusSection(u, p, history));
+    sections.push(plusSection(u, p, history, billing));
     if (signals.sameDevice.length || signals.sameIp.length) sections.push(signalSection(signals));
+    sections.push(moderatorSection(u, ban));
     sections.push(roleSection(u));
     sections.push(h('section', { class: 'settings-section' }, h('h4', { text: 'Histórico administrativo desta conta' }), (() => { const x = h('div'); drawActions(x, actions, 'Nenhuma ação registrada.'); return x; })()));
     sections.push(deleteSection(u, ban));
@@ -455,13 +473,20 @@ export function renderAdminTab(root) {
   }
 
   // ---- Papo Plus
-  function plusSection(u, p, history) {
+  function plusSection(u, p, history, billing) {
     const denied = permits(u, 'plus');
+    const now = Date.now();
+    const grantActive = (p.grantUntil || 0) > now;
+    const paidActive = (p.paidUntil || 0) > now;
     const sec = h('section', { class: 'settings-section', attrs: { 'data-testid': 'admin-plus-section' } },
       h('h3', { text: 'Papo Plus' }),
       h('div', { class: ['admin-status', statusClass(p)], attrs: { 'data-testid': 'admin-status' } },
         icon('star', 20), h('div', {}, h('strong', { text: plusStatusText(p) }),
-          p.active && !p.permanent ? h('span', { class: 'muted small', text: ` · termina em ${fmtFull(p.until)}` }) : null)));
+          p.active && !p.permanent ? h('span', { class: 'muted small', text: ` · termina em ${fmtFull(p.until)}` }) : null)),
+      // de onde vem: a concessão da equipe e o período pago correm separados; vale o maior
+      h('dl', { class: 'admin-facts', attrs: { 'data-testid': 'admin-plus-origin' } },
+        fact('Concessão da equipe', grantActive ? (p.grantPermanent ? 'permanente' : 'até ' + fmtFull(p.grantUntil)) : 'nenhuma ativa'),
+        fact('Período pago', paidActive ? 'até ' + fmtFull(p.paidUntil) : 'nenhum ativo')));
     if (denied) { sec.append(h('p', { class: 'muted small', text: denied })); } else {
       const note = h('input', { class: 'input', type: 'text', maxLength: 300, placeholder: 'Motivo (opcional) — fica no histórico', attrs: { 'aria-label': 'Motivo', 'data-testid': 'admin-note' } });
       const days = h('input', { class: 'input admin-days', type: 'number', min: 1, max: 36500, step: 1, value: 30, attrs: { 'aria-label': 'Dias', 'data-testid': 'admin-days' } });
@@ -496,34 +521,74 @@ export function renderAdminTab(root) {
         run({ action: 'grant', permanent: true }, 'Plus permanente concedido.');
       };
       const revoke = async () => {
-        if (!(await confirmDialog({ title: 'Remover Papo Plus', message: `${u.displayName} perde os benefícios agora. Isso fica registrado no histórico.`, confirmLabel: 'Remover Plus', danger: true }))) return;
-        run({ action: 'revoke' }, 'Plus removido.');
+        const message = paidActive
+          ? `Remove só a concessão da equipe. O período pago por ${u.displayName} continua até ${fmtFull(p.paidUntil)}. Isso fica registrado no histórico.`
+          : `${u.displayName} perde os benefícios agora. Isso fica registrado no histórico.`;
+        if (!(await confirmDialog({ title: paidActive ? 'Remover a concessão da equipe' : 'Remover Papo Plus', message, confirmLabel: paidActive ? 'Remover concessão' : 'Remover Plus', danger: true }))) return;
+        run({ action: 'revoke' }, paidActive ? 'Concessão da equipe removida; o período pago continua.' : 'Plus removido.');
       };
-      sec.append(
-        h('h4', { text: p.active ? 'Estender' : 'Conceder' }),
+      // append() do dom.js: pula os itens condicionais vazios (o append nativo escreveria "null" na tela)
+      append(sec, [
+        h('h4', { text: grantActive ? 'Estender a concessão' : 'Conceder' }),
         h('div', { class: 'admin-actions' },
           h('div', { class: 'admin-presets' }, [7, 30, 90, 365].map((n) => h('button', { class: 'btn secondary small', type: 'button', text: n === 365 ? '1 ano' : `${n} dias`, on: { click: () => { days.value = n; } } }))),
           h('label', { class: 'admin-inline' }, days, h('span', { text: 'dias' })),
-          h('button', { class: 'btn primary', type: 'button', text: p.active ? (p.permanent ? 'Já é permanente' : 'Somar dias') : 'Conceder', disabled: p.permanent, attrs: { 'data-testid': 'admin-grant' }, on: { click: grant } })),
-        p.active && !p.permanent ? h('p', { class: 'help', text: 'Os dias são somados ao prazo atual.' }) : null,
+          h('button', { class: 'btn primary', type: 'button', text: grantActive ? (p.grantPermanent ? 'Já é permanente' : 'Somar dias') : 'Conceder', disabled: !!p.grantPermanent, attrs: { 'data-testid': 'admin-grant' }, on: { click: grant } })),
+        grantActive && !p.grantPermanent ? h('p', { class: 'help', text: 'Os dias são somados ao prazo atual da concessão.' }) : null,
+        paidActive ? h('p', { class: 'help', text: 'Esta conta tem período pago: a concessão corre à parte e vale o prazo maior.' }) : null,
         h('h4', { text: 'Definir a data de término' }),
         h('div', { class: 'admin-actions' }, date, h('button', { class: 'btn secondary', type: 'button', text: 'Definir data', attrs: { 'data-testid': 'admin-set' }, on: { click: setDate } })),
         h('h4', { text: 'Outras ações' }),
         h('div', { class: 'admin-actions' },
-          !p.permanent ? h('button', { class: 'btn secondary', type: 'button', text: 'Tornar permanente', attrs: { 'data-testid': 'admin-permanent' }, on: { click: permanent } }) : null,
-          p.active ? h('button', { class: 'btn danger-outline', type: 'button', text: 'Remover Plus', attrs: { 'data-testid': 'admin-revoke' }, on: { click: revoke } }) : null),
+          !p.grantPermanent ? h('button', { class: 'btn secondary', type: 'button', text: 'Tornar permanente', attrs: { 'data-testid': 'admin-permanent' }, on: { click: permanent } }) : null,
+          grantActive ? h('button', { class: 'btn danger-outline', type: 'button', text: paidActive ? 'Remover concessão da equipe' : 'Remover Plus', attrs: { 'data-testid': 'admin-revoke' }, on: { click: revoke } }) : null),
+        paidActive && !grantActive ? h('p', { class: 'help', attrs: { 'data-testid': 'admin-paid-note' }, text: 'O Plus desta conta é pago: ele termina pelo provedor de pagamento (cancelamento ou reembolso), não por este painel.' }) : null,
         h('label', { class: 'field admin-note' }, h('span', { class: 'label', text: 'Motivo' }), note),
-        e);
+        e]);
     }
     sec.append(h('h4', { text: 'Histórico do Plus' }),
       history.length
         ? h('ol', { class: 'admin-history', attrs: { 'data-testid': 'admin-history' } }, history.map((g) => h('li', {},
           h('strong', { text: ACTION_LABEL[g.action] || g.action }),
-          h('span', { text: g.action === 'revoke' ? '' : ` — até ${untilText(g.until)}` }),
+          h('span', { text: historyDetail(g) }),
           h('span', { class: 'muted small', text: ` · ${fmtFull(g.createdAt)} · por ${g.by ? '@' + g.by : SOURCE_LABEL[g.source] || g.source}` }),
           g.note ? h('div', { class: 'muted small admin-history-note', text: g.note }) : null)))
         : h('p', { class: 'muted', text: 'Nenhuma alteração registrada.' }));
+    sec.append(billingBlock(billing));
     return sec;
+  }
+
+  function historyDetail(g) {
+    if (g.action === 'revoke') return '';
+    if (g.action === 'paid') return ` — período pago até ${untilText(g.until)}${g.paymentId ? ` · pagamento nº ${g.paymentId}` : ''}`;
+    if (g.action === 'refund' || g.action === 'chargeback') return ` — ${g.until > 0 ? 'período pago agora até ' + untilText(g.until) : 'sem período pago'}${g.paymentId ? ` · pagamento nº ${g.paymentId}` : ''}`;
+    return ` — até ${untilText(g.until)}`;
+  }
+
+  // Assinatura e pagamentos: só leitura (o que o provedor confirmou). A referência do provedor serve para conferir
+  // no painel dele; nada aqui muda pagamentos.
+  function billingBlock(b) {
+    const box = h('div', { attrs: { 'data-testid': 'admin-billing' } }, h('h4', { text: 'Assinatura e pagamentos' }));
+    if (!b || (!b.subscription && !b.payments.length)) {
+      box.append(h('p', { class: 'muted', text: b?.available ? 'Nenhum pagamento registrado.' : 'Nenhum pagamento registrado (a assinatura pelo aplicativo não está ligada).' }));
+      return box;
+    }
+    const s = b.subscription;
+    if (s) {
+      box.append(h('dl', { class: 'admin-facts' },
+        fact('Assinatura', `${s.plan} · ${SUB_LABEL[s.status] || s.status}`),
+        fact('Provedor', `${s.provider || '—'}${s.providerRef ? ' · ' + s.providerRef : ''}`),
+        s.nextChargeAt ? fact('Próxima cobrança (provedor)', fmtFull(s.nextChargeAt)) : null,
+        s.canceledAt ? fact('Cancelada em', fmtFull(s.canceledAt)) : null));
+    }
+    if (b.payments.length) {
+      box.append(h('ol', { class: 'admin-history', attrs: { 'data-testid': 'admin-payments' } }, b.payments.map((x) => h('li', {},
+        h('strong', { text: `Nº ${x.id} · ${x.plan} · ${brl(x.amountCents, x.currency || 'BRL')}` }),
+        h('span', { text: ` — ${x.inReview ? 'em análise' : PAY_LABEL[x.status] || x.status}` }),
+        h('span', { class: 'muted small', text: ` · ${fmtFull(x.createdAt)}${x.periodStart && x.periodEnd ? ` · vale de ${fmtLongDate(x.periodStart)} até ${fmtLongDate(x.periodEnd)}` : ''}` }),
+        h('div', { class: 'muted small admin-history-note', text: `${x.provider || ''}${x.providerRef ? ' · ' + x.providerRef : ''}${x.review ? ' · análise: ' + x.review : ''}` })))));
+    }
+    return box;
   }
 
   // ---- sinais (mesmo aparelho / mesmo IP): só informação para avaliar
@@ -540,7 +605,7 @@ export function renderAdminTab(root) {
   function roleSection(u) {
     if (!S.me.owner || u.owner || u.id === S.me.id) return null;
     const e = err();
-    const sec = h('section', { class: 'settings-section', attrs: { 'data-testid': 'admin-role' } }, h('h4', { text: 'Cargo' }));
+    const sec = h('section', { class: 'settings-section', attrs: { 'data-testid': 'admin-role' } }, h('h4', { text: 'Cargo de administrador' }));
     if (u.envAdmin) { sec.append(h('p', { class: 'muted small', text: 'Administradora pela configuração do servidor. Para mudar, altere a configuração lá.' })); return sec; }
     const btn = h('button', { class: u.admin ? 'btn danger-outline' : 'btn secondary', type: 'button', text: u.admin ? 'Remover cargo de administrador' : 'Tornar administrador',
       attrs: { 'data-testid': 'admin-role-toggle' }, on: { click: async () => {
@@ -553,8 +618,33 @@ export function renderAdminTab(root) {
         btn.disabled = true;
         try { drawDetail(await POST(`/api/admin/users/${u.id}/admin`, { admin: make })); toast(make ? 'Agora é administrador.' : 'Cargo removido.', 'success'); } catch (ex) { e.textContent = ex.message; btn.disabled = false; }
       } } });
-    sec.append(h('p', { class: 'muted small', text: u.admin ? 'Esta conta é administradora.' : 'Conta comum.' }), btn, e);
+    sec.append(h('p', { class: 'muted small', text: u.admin ? 'Esta conta é administradora.' : 'Administrador: painel administrativo, banimentos, Papo Plus e exclusão de contas comuns.' }), btn, e);
     return sec;
+  }
+
+  // ---- moderador do Papo (administradores e a conta proprietária nomeiam; o servidor confere)
+  /** Analisa denúncias na central e pode apagar a mensagem denunciada; não acessa o painel. Não vale para administradores. */
+  function moderatorSection(u, ban) {
+    if (u.owner || u.admin || u.id === S.me.id) return null;
+    const e = err();
+    const box = h('section', { class: 'settings-section', attrs: { 'data-testid': 'admin-moderator' } }, h('h4', { text: 'Moderador do Papo' }),
+      h('p', { class: 'muted small', text: u.moderator
+        ? 'Esta conta é moderadora: analisa as denúncias e pode apagar a mensagem denunciada. Não acessa este painel.'
+        : 'Quem modera analisa as denúncias na central e pode apagar a mensagem denunciada. Não acessa este painel, não suspende nem exclui contas.' }));
+    if (ban && !u.moderator) { box.append(h('p', { class: 'muted small', text: 'Retire a suspensão antes de tornar esta conta moderadora.' })); return box; }
+    const btn = h('button', { class: u.moderator ? 'btn danger-outline' : 'btn secondary', type: 'button', text: u.moderator ? 'Remover cargo de moderador' : 'Tornar moderador do Papo',
+      attrs: { 'data-testid': 'admin-moderator-toggle' }, on: { click: async () => {
+        const make = !u.moderator;
+        if (!(await confirmDialog({
+          title: make ? 'Tornar moderador do Papo' : 'Remover moderador do Papo',
+          message: make ? `${u.displayName} vai ver a central de denúncias: o texto e os anexos das mensagens denunciadas, quem denunciou e o histórico de moderação. Poderá apagar mensagens denunciadas.` : `${u.displayName} perde o acesso à central de denúncias agora. As decisões que tomou continuam no histórico.`,
+          confirmLabel: make ? 'Tornar moderador' : 'Remover cargo', danger: !make,
+        }))) return;
+        btn.disabled = true;
+        try { drawDetail(await POST(`/api/admin/users/${u.id}/moderator`, { moderator: make })); toast(make ? 'Agora é moderador do Papo.' : 'Cargo de moderador removido.', 'success'); } catch (ex) { e.textContent = ex.message; btn.disabled = false; }
+      } } });
+    box.append(btn, e);
+    return box;
   }
 
   // ---- exclusão definitiva (duas confirmações; o servidor exige o nome de usuário e o motivo)
@@ -609,5 +699,5 @@ export function renderAdminTab(root) {
     return sec;
   }
 
-  show('overview');
+  if (params?.userId) { show('users'); openDetail(params.userId); } else show('overview');
 }

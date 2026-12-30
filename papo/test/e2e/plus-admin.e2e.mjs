@@ -54,7 +54,7 @@ try {
   const perks = await j.locator('[data-testid="plus-perks"] li').count();
   const page = await text(j, '[data-testid="plus-page"]');
   check('página do Plus: lista os benefícios reais (8, com as molduras) e os limites atuais', perks === 8 && page.includes('2.000 caracteres') && page.includes('720p'), `${perks} benefícios`);
-  check('página do Plus: explica como conseguir, sem pagamento inventado e com o ID da conta', page.includes('ainda não existe pagamento') && page.includes(String(joao.me.id)));
+  check('página do Plus: explica como conseguir, sem pagamento inventado e com o ID da conta', page.includes('ainda não está disponível') && page.includes(String(joao.me.id)));
 
   // ---- a Ana vira administradora pela linha de comando (como o dono do servidor faria)
   const cli = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', fileURLToPath(new URL('../../scripts/admin.js', import.meta.url)), 'tornar-admin', ana.me.username], { encoding: 'utf8', env: process.env });
@@ -98,7 +98,7 @@ try {
   check('quem recebeu vê o Plus ativo na hora, sem recarregar', live);
   await shot(j, 'plus-ativo');
   const jpage = await text(j, '[data-testid="plus-page"]');
-  check('página do Plus mostra os dias restantes e os limites novos', jpage.includes('faltam 30 dias') && jpage.includes('4.000 caracteres') && jpage.includes('1080p'));
+  check('página do Plus mostra os dias restantes e os limites novos', jpage.includes('faltam 30 dias') && jpage.includes('4.000 caracteres') && jpage.includes('1080p'), jpage.replace(/\s+/g, ' ').slice(0, 900));
 
   // estender (+7), definir data, permanente
   await a.click('.admin-presets button >> text=7 dias');

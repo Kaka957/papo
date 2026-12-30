@@ -138,6 +138,13 @@ async function buildPublishedDb() {
   await q(up, [ON_DISK.serverIcon, 1, 'server_icon', 'image/png', PNG_1X1.length, 'icone.png', null, T0]);
   await q(up, [ON_DISK.attachment, 1, 'attachment', 'image/png', PNG_1X1.length, 'anexo.png', 10, T0]);
   await q(up, [LOST.brunoAvatar, 2, 'avatar', 'image/png', PNG_1X1.length, 'b.png', null, T0]);
+  // Denúncias da versão publicada (uma linha por denúncia, sem caso): duas pessoas sobre a mensagem 10 (com anexo),
+  // uma delas repetida, e uma já marcada como resolvida pelo terminal (mensagem 21).
+  const rep = 'INSERT INTO reports (reporter_id, message_id, channel_id, author_id, content_snapshot, reason, status, created_at) VALUES ($1,$2,1,$3,$4,$5,$6,$7)';
+  await q(rep, [2, 10, 3, 'mensagem 10 — ação', 'ofensa', 'aberta', T0 + 100]);
+  await q(rep, [4, 10, 3, 'mensagem 10 — ação', 'spam', 'aberta', T0 + 101]);
+  await q(rep, [2, 10, 3, 'mensagem 10 — ação', 'de novo', 'aberta', T0 + 102]);
+  await q(rep, [3, 21, 2, 'mensagem 21 — ação', 'golpe', 'resolvida', T0 + 103]);
   await q(up, [LOST.carlaAvatar, 3, 'avatar', 'image/png', PNG_1X1.length, 'c.png', null, T0]);
   await q(up, [LOST.serverBanner, 1, 'server_banner', 'image/png', PNG_1X1.length, 'capa-servidor.png', null, T0]);
   await q(up, [LOST.lostAttachment, 2, 'attachment', 'image/png', PNG_1X1.length, 'perdido.png', 11, T0]);
@@ -172,10 +179,10 @@ describe('banco da versão publicada → esta versão (Render, STORAGE=local ant
   let newBanner;
   let run1;
 
-  test('sobe em produção no Render com STORAGE=local: aplica 006–008 e usa o PostgreSQL para os arquivos', async (t) => {
+  test('sobe em produção no Render com STORAGE=local: aplica 006–012 e usa o PostgreSQL para os arquivos', async (t) => {
     if (skip) return t.skip('PostgreSQL nativo indisponível');
     run1 = await startServer({ STORAGE: 'local', ALLOW_LOCAL_STORAGE: undefined, PERSISTENT_DISK: undefined });
-    assert.match(run1.out, /migrations aplicadas: 006_arquivos_admin_plus\.sql, 007_moderacao\.sql, 008_molduras\.sql/);
+    assert.match(run1.out, /migrations aplicadas: 006_arquivos_admin_plus\.sql, 007_moderacao\.sql, 008_molduras\.sql, 009_sessoes_notificacoes\.sql, 010_sessoes_id_automatico\.sql, 011_plus_cobranca\.sql, 012_denuncias_atividades_envio\.sql/);
     assert.match(run1.out, /STORAGE=local ignorado/);
     assert.match(run1.out, /Arquivos: PostgreSQL \(persistente\)/);
     const health = await (await fetch(base + '/api/health')).json();
@@ -196,7 +203,11 @@ describe('banco da versão publicada → esta versão (Render, STORAGE=local ant
     assert.equal(ana.bio, 'bio com acentuação');
     assert.equal(ana.email, 'ana@exemplo.test');
     assert.equal(Number(ana.plus_until), 253402300799000);
+    // Etapa 8 (011): todo Plus antigo veio da equipe; a concessão separada começa igual ao que valia, sem período pago
+    assert.equal(Number(ana.plus_grant_until), 253402300799000);
+    assert.equal(Number(ana.plus_paid_until), 0);
     assert.equal(ana.is_admin, 0); // colunas novas com o padrão
+    assert.equal(ana.is_moderator, 0);
     assert.equal(ana.avatar_frame, null);
     // Quem estava logado continua logado depois da atualização (mesmo cookie).
     const antiga = new Client(base, 'sessao-antiga');
@@ -204,6 +215,24 @@ describe('banco da versão publicada → esta versão (Render, STORAGE=local ant
     const me = await antiga.refreshCsrf();
     assert.equal(me.user.username, 'ana');
     assert.equal(me.user.nameColor, '#ff00aa');
+  });
+
+  test('Etapa 9 (012): denúncias antigas viram casos — nada é apagado, a repetida não conta, o anexo fica guardado', async (t) => {
+    if (skip) return t.skip();
+    // a limpeza que roda ao iniciar agrupa as denúncias sem caso (pode levar um instante)
+    let cases = [];
+    for (let i = 0; i < 50; i++) {
+      cases = await q('SELECT * FROM report_cases ORDER BY message_id');
+      if (cases.length === 2 && Number((await q('SELECT COUNT(*) AS c FROM reports WHERE case_id IS NULL'))[0].c) === 0) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(Number((await q('SELECT COUNT(*) AS c FROM reports'))[0].c), 4, 'nenhuma denúncia apagada');
+    assert.deepEqual(cases.map((c) => [Number(c.message_id), c.status, Number(c.author_id), c.place]), [[10, 'aberta', 3, 'Turma ☕ › #geral'], [21, 'resolvida', 2, 'Turma ☕ › #geral']]);
+    const open = await q('SELECT reporter_id, reason, duplicate_of FROM reports WHERE case_id = $1 ORDER BY id', [cases[0].id]);
+    assert.deepEqual(open.map((r) => [Number(r.reporter_id), r.reason, r.duplicate_of == null]), [[2, 'ofensa', true], [4, 'spam', true], [2, 'de novo', false]]);
+    assert.match(cases[1].decision, /antes da central/);
+    const held = await q('SELECT upload_id FROM report_files WHERE case_id = $1', [cases[0].id]);
+    assert.deepEqual(held.map((h) => h.upload_id), [ON_DISK.attachment]);
   });
 
   test('arquivos que ainda estavam no disco foram copiados para o banco (byte a byte); o disco não foi apagado', async (t) => {

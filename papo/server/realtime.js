@@ -17,7 +17,8 @@ export const getConn = (connId) => byId.get(connId) || null;
 export const onlineUserIds = () => [...byUser.keys()];
 export const connCount = () => byId.size;
 
-export function openStream(req, res, userId) {
+/** sessionHash: a sessão que abriu o fluxo (para encerrar só as conexões de uma sessão revogada). */
+export function openStream(req, res, userId, sessionHash = null) {
   const conns = byUser.get(userId);
   if (conns && conns.size >= MAX_CONNS_PER_USER) {
     // Fecha a conexão mais antiga para não acumular abas esquecidas.
@@ -32,7 +33,7 @@ export function openStream(req, res, userId) {
   });
   req.socket.setKeepAlive(true);
   req.socket.setNoDelay(true);
-  const conn = { id: crypto.randomBytes(12).toString('base64url'), userId, res, openedAt: Date.now() };
+  const conn = { id: crypto.randomBytes(12).toString('base64url'), userId, sessionHash, res, openedAt: Date.now() };
   if (!byUser.has(userId)) byUser.set(userId, new Map());
   const wasOnline = byUser.get(userId).size > 0;
   byUser.get(userId).set(conn.id, conn);
@@ -92,6 +93,23 @@ export function closeUser(userId, data = {}) {
     write(conn, 'session_end', data);
     conn.res.end();
   }
+}
+
+/**
+ * Fecha só as conexões abertas por certas sessões da pessoa (sessão encerrada em "Dispositivos e sessões" ou
+ * senha alterada). `which(hash, conn)` diz se a conexão daquela sessão deve fechar. Retorna quantas fecharam.
+ */
+export function closeSessions(userId, which, data = { reason: 'revoked' }) {
+  const m = byUser.get(userId);
+  if (!m) return 0;
+  let n = 0;
+  for (const conn of [...m.values()]) {
+    if (!which(conn.sessionHash, conn)) continue;
+    write(conn, 'session_end', data);
+    conn.res.end();
+    n++;
+  }
+  return n;
 }
 
 // Comentário a cada 25 s mantém a conexão viva através de proxies.

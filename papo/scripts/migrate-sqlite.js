@@ -160,6 +160,10 @@ export async function migrateSqlite(opts) {
         await run('UPDATE servers SET system_channel_id = ? WHERE id = ?', Number(row.system_channel_id), Number(row.id));
       }
 
+      // Papo Plus (migração 011): o banco antigo não conhece a concessão separada do pagamento. Todo Plus dele foi dado
+      // pela equipe, então a concessão começa igual ao que vale (sem isso, o próximo recálculo apagaria o Plus).
+      await run('UPDATE users SET plus_grant_until = plus_until WHERE plus_until > 0 AND plus_grant_until = 0');
+
       // Sequências de ID: a próxima inserção precisa vir DEPOIS do maior ID migrado.
       for (const t of plan.filter((x) => x.identity)) {
         await get(

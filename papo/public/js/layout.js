@@ -1,20 +1,24 @@
-// Estrutura da tela: barra de servidores, barra lateral, cabeçalho, membros e painel do usuário.
+// Estrutura da tela: doca (servidores + você), barra lateral, cabeçalho, membros e palco.
+// A doca (Etapa 12) é um cartão vertical recuado: a lista de servidores rola em cima e, no pé, ficam os
+// controles de áudio e o seu avatar (abre o painel com status, perfil e configurações).
 import { h, icon, iconBtn, clear, initials } from './dom.js';
 import {
-  S, P, can, nameOf, userColor, isUnread, mentionCount, ROLE_NAMES, PRESENCE_LABEL, saveCollapsed, emit, myVoiceChannel,
+  S, P, can, nameOf, userColor, isUnread, mentionCount, ROLE_NAMES, PRESENCE_LABEL, saveCollapsed, emit, on, myVoiceChannel,
+  canManageChannel, voiceCap,
 } from './state.js';
-import { PUT, POST, fileUrl } from './api.js';
-import { avatarEl, contextMenu, popout, toastError, plusBadge, toast, skeletonMembers, promptDialog } from './ui.js';
+import { PUT, POST, DELETE, fileUrl } from './api.js';
+import { avatarEl, contextMenu, popout, toastError, plusBadge, toast, skeletonMembers, promptDialog, confirmDialog, modal } from './ui.js';
 import { go } from './nav.js';
 import { logo } from './auth.js';
 import * as voice from './voice.js';
+import * as outbox from './outbox.js';
 import { openProfileCard, openUserSettings } from './profile.js';
 import {
   openServerMenu, openAddServer, openCreateChannel, openEditChannel, openNewDm, openInvite, openServerSettings,
   openCreateCategory, openEditCategory, memberContextItems,
 } from './serverSettings.js';
 import { openSearch, openPins, openMentions } from './panels.js';
-import { F } from './friends.js';
+import { F, friendsTabs, openFriendsTab } from './friends.js';
 import { openSwitcher } from './switcher.js';
 import { activityLine } from './activity.js';
 import { isCompact, toggleNav, closeNavIfPhone, membersOpen, setMembersOpen } from './shell.js';
@@ -23,12 +27,13 @@ export const R = {};
 
 export function buildLayout(root) {
   clear(root);
-  R.rail = h('nav', { class: 'rail', attrs: { 'aria-label': 'Servidores' } });
+  R.railScroll = h('nav', { class: 'rail-scroll', attrs: { 'aria-label': 'Servidores' } });
+  R.userPanel = h('div', { class: 'user-panel', attrs: { role: 'group', 'aria-label': 'Você' } });
+  R.rail = h('div', { class: 'rail' }, h('div', { class: 'rail-dock' }, R.railScroll, R.userPanel));
   R.sbHeader = h('header', { class: 'sb-header' });
   R.sbScroll = h('div', { class: 'sb-scroll' });
   R.voicePanel = h('div', { class: 'voice-panel-slot' });
-  R.userPanel = h('div', { class: 'user-panel' });
-  R.sidebar = h('aside', { class: 'sidebar' }, R.sbHeader, R.sbScroll, R.voicePanel, R.userPanel);
+  R.sidebar = h('aside', { class: 'sidebar' }, R.sbHeader, R.sbScroll, R.voicePanel);
   R.header = h('header', { class: 'chat-header' });
   R.callStage = h('section', { class: 'call-stage hidden', attrs: { 'aria-label': 'Chamada' } });
   R.chat = h('section', { class: 'chat' });
@@ -80,13 +85,13 @@ export function serverIcon(s, size = 48) {
 }
 
 export function renderRail() {
-  if (!R.rail) return;
-  clear(R.rail);
+  if (!R.railScroll) return;
+  clear(R.railScroll);
   let dmMentions = 0;
   for (const d of S.dms.values()) dmMentions += mentionCount(d.id);
-  R.rail.append(railItem({
-    active: S.current.serverId == null, tip: 'Mensagens diretas', mentions: dmMentions, cls: 'home', testid: 'home',
-    onClick: () => go(null, S.current.serverId == null ? S.current.channelId : null), content: logo(30, '/img/logo-white.svg'),
+  R.railScroll.append(railItem({
+    active: S.current.serverId == null, tip: 'Início: amigos e mensagens diretas', mentions: dmMentions, cls: 'home', testid: 'home',
+    onClick: () => go(null, S.current.serverId == null ? S.current.channelId : null), content: logo(28),
   }));
   // Conversas diretas com mensagens não lidas aparecem logo abaixo do Início (atalho de um clique).
   const dmsBox = h('div', { class: 'rail-dms' });
@@ -101,8 +106,8 @@ export function renderRail() {
       onClick: () => { go(null, d.id); closeNavIfPhone(); }, content: avatarEl(u, 48),
     }));
   }
-  R.rail.append(dmsBox);
-  R.rail.append(h('div', { class: 'rail-sep' }));
+  R.railScroll.append(dmsBox);
+  R.railScroll.append(h('div', { class: 'rail-sep' }));
   const list = h('div', { class: 'rail-servers' });
   for (const s of S.servers.values()) {
     let mentions = 0;
@@ -126,12 +131,15 @@ export function renderRail() {
       ]),
     }));
   }
-  R.rail.append(list);
-  R.rail.append(railItem({ tip: 'Adicionar um servidor', cls: 'add', onClick: () => openAddServer(), content: icon('plus', 24), testid: 'add-server' }));
+  R.railScroll.append(list);
+  R.railScroll.append(railItem({ tip: 'Adicionar um servidor', cls: 'add', onClick: () => openAddServer(), content: icon('plus', 22), testid: 'add-server' }));
 }
 
-function markServerRead(s) {
-  for (const c of s.channels) {
+function markServerRead(s) { markRead(s.channels); }
+
+/** Marca como lidos os canais de texto da lista (servidor inteiro, uma categoria ou um canal). */
+function markRead(channels) {
+  for (const c of channels) {
     if (c.type !== 'text') continue;
     const last = S.lastMessageIds.get(c.id);
     if (last && isUnread(c.id)) {
@@ -173,9 +181,10 @@ function renderHomeSidebar() {
     const unread = isUnread(d.id);
     const n = mentionCount(d.id);
     const inCall = (S.voice.get(d.id)?.size || 0) > 0;
+    const flag = outboxFlag(d.id, S.current.channelId === d.id);
     R.sbScroll.append(h('button', {
       class: ['dm-item', S.current.channelId === d.id && 'active', unread && 'unread'],
-      type: 'button', attrs: { 'data-testid': 'dm-' + d.id, 'aria-current': S.current.channelId === d.id ? 'page' : null },
+      type: 'button', attrs: { 'data-testid': 'dm-' + d.id, 'aria-current': S.current.channelId === d.id ? 'page' : null, 'aria-label': flag ? `${u ? u.displayName : 'Conta excluída'}${flag.say}` : null },
       on: { click: () => { go(null, d.id); closeNavIfPhone(); } },
     },
     avatarEl(u, 32, { presence: !!u }),
@@ -183,8 +192,25 @@ function renderHomeSidebar() {
       h('span', { class: 'dm-name', text: u ? u.displayName : 'Conta excluída' }),
       u?.activity ? activityLine(u.activity, 'dm-status') : u?.customStatus ? h('span', { class: 'dm-status', text: u.customStatus }) : null),
     inCall ? h('span', { class: 'dm-call', attrs: { 'data-tip': 'Chamada em andamento' } }, icon('phone', 14)) : null,
+    flag?.el || null,
     n ? h('span', { class: 'badge inline' }, String(n)) : null));
   }
+}
+
+/**
+ * Indicador da fila de envio deste aparelho (outbox.js): alerta se a conversa tem mensagem não enviada; lápis se tem
+ * rascunho (menos na conversa aberta, onde o texto já está no campo). say: o mesmo, para leitores de tela.
+ */
+function outboxFlag(channelId, active) {
+  const unsent = outbox.unsentCount(channelId);
+  if (unsent) {
+    const tip = unsent === 1 ? 'Mensagem não enviada' : `${unsent} mensagens não enviadas`;
+    return { say: ', ' + tip.toLowerCase(), el: h('span', { class: 'ob-flag unsent', attrs: { 'data-tip': tip, 'data-testid': 'unsent-' + channelId } }, icon('alert', 14)) };
+  }
+  if (!active && outbox.hasDraft(channelId)) {
+    return { say: ', com rascunho', el: h('span', { class: 'ob-flag draft', attrs: { 'data-tip': 'Rascunho', 'data-testid': 'draft-' + channelId } }, icon('edit', 12)) };
+  }
+  return null;
 }
 
 let drag = null;
@@ -195,9 +221,10 @@ function renderServerSidebar(s) {
   R.sbHeader.className = 'sb-header server' + (s.banner ? ' with-banner' : '');
   if (s.banner) R.sbHeader.append(h('div', { class: 'sb-banner' }, h('img', { src: fileUrl(s.banner), alt: '' })));
   R.sbHeader.append(h('button', {
-    class: 'server-name-btn', type: 'button', attrs: { 'data-testid': 'server-menu', 'aria-haspopup': 'menu' },
+    class: 'server-name-btn', type: 'button', attrs: { 'data-testid': 'server-menu', 'aria-haspopup': 'menu', 'aria-expanded': 'false' },
     on: { click: (e) => openServerMenu(s, e.currentTarget) },
-  }, h('span', { class: 'ellipsis', text: s.name }), icon('chevronDown', 18)));
+  }, s.banner ? null : h('span', { class: ['sb-server-icon', s.icon && 'has-icon'], attrs: { 'aria-hidden': 'true' } }, serverIcon(s, 24)),
+  h('span', { class: 'ellipsis', text: s.name }), icon('chevronDown', 18)));
 
   clear(R.sbScroll);
   const manage = can(s.id, P.MANAGE_CHANNELS);
@@ -205,78 +232,147 @@ function renderServerSidebar(s) {
   const chans = [...s.channels].sort((a, b) => a.position - b.position || a.id - b.id);
   const groups = [{ cat: null, list: chans.filter((c) => c.categoryId == null) }, ...cats.map((c) => ({ cat: c, list: chans.filter((x) => x.categoryId === c.id) }))];
 
-  for (const g of groups) {
+  groups.forEach((g, gi) => {
     const collapsed = g.cat && S.collapsed.has('cat:' + g.cat.id);
     if (g.cat) {
-      const head = h('div', { class: ['cat-head', collapsed && 'collapsed'], dataset: { cat: g.cat.id } },
+      const toggle = () => { const k = 'cat:' + g.cat.id; if (S.collapsed.has(k)) S.collapsed.delete(k); else S.collapsed.add(k); saveCollapsed(); renderSidebar(); };
+      // Categoria recolhida não esconde novidade: ponto de "não lido" e o total de menções dos canais dela.
+      const texts = g.list.filter((c) => c.type === 'text');
+      const unread = collapsed && texts.some((c) => isUnread(c.id));
+      const mentions = collapsed ? texts.reduce((n, c) => n + mentionCount(c.id), 0) : 0;
+      const head = h('div', { class: ['cat-head', collapsed && 'collapsed', unread && 'unread'], dataset: { cat: g.cat.id } },
         h('button', {
-          class: 'cat-toggle', type: 'button', attrs: { 'aria-expanded': String(!collapsed) },
-          on: { click: () => { const k = 'cat:' + g.cat.id; if (S.collapsed.has(k)) S.collapsed.delete(k); else S.collapsed.add(k); saveCollapsed(); renderSidebar(); } },
-        }, icon('chevronDown', 12, 'chev'), h('span', { text: g.cat.name })),
+          class: 'cat-toggle', type: 'button',
+          attrs: { 'aria-expanded': String(!collapsed), 'aria-label': `categoria ${g.cat.name}${mentions ? `, ${mentions} menção(ões)` : unread ? ', com mensagens não lidas' : ''}` },
+          on: { click: toggle },
+        }, h('span', { class: 'cat-name', text: g.cat.name }), unread && !mentions ? h('span', { class: 'cat-dot', attrs: { 'aria-hidden': 'true' } }) : null, icon('chevronDown', 14, 'chev')),
+        mentions ? h('span', { class: 'badge inline', attrs: { 'aria-hidden': 'true' } }, String(mentions)) : null,
         manage ? iconBtn('plus', 'Criar canal', () => openCreateChannel(s, g.cat.id), { size: 16, cls: 'tiny' }) : null);
-      if (manage) {
-        head.addEventListener('contextmenu', (e) => {
-          e.preventDefault();
-          contextMenu(e.clientX, e.clientY, [
-            { label: 'Editar categoria', onClick: () => openEditCategory(s, g.cat) },
-            { label: 'Criar canal', onClick: () => openCreateChannel(s, g.cat.id) },
-            'sep',
-            { label: 'Mover para cima', onClick: () => moveCategory(s, g.cat.id, -1) },
-            { label: 'Mover para baixo', onClick: () => moveCategory(s, g.cat.id, 1) },
-          ]);
-        });
-        makeDraggable(head, s, 'category', g.cat.id);
-      }
+      // Menu da categoria: recolher e marcar como lida para todos; criar, editar, mover e excluir só para quem
+      // gerencia os canais do servidor (o servidor confere de novo cada uma dessas ações).
+      const first = gi === 1;
+      const last = gi === groups.length - 1;
+      head.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        const anyUnread = texts.some((c) => isUnread(c.id));
+        contextMenu(e.clientX, e.clientY, [
+          { label: collapsed ? 'Expandir categoria' : 'Recolher categoria', onClick: toggle },
+          anyUnread && { label: 'Marcar como lida', icon: 'check', onClick: () => markRead(texts) },
+          'sep',
+          manage && { label: 'Criar canal', icon: 'plusCircle', onClick: () => openCreateChannel(s, g.cat.id) },
+          manage && { label: 'Editar categoria', icon: 'edit', onClick: () => openEditCategory(s, g.cat) },
+          manage && !first && { label: 'Mover para cima', icon: 'arrowUp', onClick: () => moveCategory(s, g.cat.id, -1) },
+          manage && !last && { label: 'Mover para baixo', icon: 'arrowDown', onClick: () => moveCategory(s, g.cat.id, 1) },
+          'sep',
+          manage && { label: 'Excluir categoria', icon: 'trash', danger: true, onClick: () => deleteCategory(s, g.cat) },
+        ], { title: g.cat.name });
+      });
+      if (manage) makeDraggable(head, s, 'category', g.cat.id);
       R.sbScroll.append(head);
     }
-    for (const c of g.list) {
+    g.list.forEach((c, i) => {
       const inVoice = c.type === 'voice' ? [...(S.voice.get(c.id)?.values() || [])] : [];
-      if (collapsed && S.current.channelId !== c.id && !inVoice.length) continue;
-      R.sbScroll.append(channelRow(s, c, manage));
+      if (collapsed && S.current.channelId !== c.id && !inVoice.length) return;
+      R.sbScroll.append(channelRow(s, c, manage, { first: i === 0, last: i === g.list.length - 1 }));
       if (c.type === 'voice' && inVoice.length) {
         const list = h('div', { class: 'voice-users' });
         for (const st of inVoice.sort((a, b) => a.joinedAt - b.joinedAt)) list.append(voiceUserRow(s, st));
         R.sbScroll.append(list);
       }
-    }
+    });
+  });
+  if (!s.channels.length) {
+    // Servidor sem canal visível: quem gerencia ganha o atalho para criar o primeiro.
+    R.sbScroll.append(h('div', { class: 'sb-empty' },
+      h('p', { class: 'muted small', text: manage ? 'Este servidor ainda não tem canais.' : 'Nenhum canal disponível para você ainda.' }),
+      manage ? h('button', { class: 'btn primary small', type: 'button', attrs: { 'data-testid': 'sb-create-channel' }, on: { click: () => openCreateChannel(s, null) } }, icon('plusCircle', 16), h('span', { text: 'Criar canal' })) : null));
   }
-  if (!s.channels.length) R.sbScroll.append(h('p', { class: 'muted pad small', text: 'Nenhum canal ainda.' }));
 }
 
-function channelRow(s, c, manage) {
+async function deleteChannel(c) {
+  if (!(await confirmDialog({ title: 'Excluir canal', message: `Tem certeza de que deseja excluir ${c.type === 'text' ? '#' : ''}${c.name}? Todas as mensagens serão apagadas. Não dá para desfazer.`, confirmLabel: 'Excluir canal', danger: true }))) return;
+  try { await DELETE(`/api/channels/${c.id}`); toast('Canal excluído.'); } catch (e) { toastError(e); }
+}
+
+async function deleteCategory(s, cat) {
+  if (!(await confirmDialog({ title: 'Excluir categoria', message: `Excluir a categoria "${cat.name}"? Os canais dela ficam sem categoria (não são apagados).`, confirmLabel: 'Excluir categoria', danger: true }))) return;
+  try { await DELETE(`/api/categories/${cat.id}`); toast('Categoria excluída.'); } catch (e) { toastError(e); }
+}
+
+/** "Mover para…": escolhe a categoria de destino (o canal vai para o fim dela). Só quem gerencia os canais do servidor. */
+function moveToCategory(s, c) {
+  const cats = [...s.categories].sort((a, b) => a.position - b.position || a.id - b.id);
+  const options = [{ id: null, name: 'Sem categoria' }, ...cats].filter((x) => x.id !== (c.categoryId ?? null));
+  const pick = (id) => {
+    const { cats: order, lists } = currentLayout(s);
+    for (const list of lists.values()) { const i = list.indexOf(c.id); if (i >= 0) list.splice(i, 1); }
+    lists.get(id)?.push(c.id);
+    saveLayout(s, order, lists);
+  };
+  let dlg;
+  dlg = modal({
+    title: `Mover ${c.type === 'text' ? '#' : ''}${c.name}`,
+    subtitle: 'Escolha a categoria. O canal vai para o fim da lista dela.',
+    cls: 'move-modal',
+    body: h('div', { class: 'move-list', attrs: { role: 'list' } }, options.map((o) => h('button', {
+      class: 'move-option', type: 'button', attrs: { role: 'listitem', 'data-testid': 'move-to-' + (o.id ?? 'none') },
+      on: { click: () => { dlg.close(); pick(o.id); } },
+    }, icon(o.id == null ? 'hash' : 'folder', 18), h('span', { class: 'ellipsis', text: o.name })))),
+    actions: [{ label: 'Cancelar', kind: 'link' }],
+  });
+  setTimeout(() => dlg.el.querySelector('.move-option')?.focus({ preventScroll: true }), 40);
+}
+
+function channelRow(s, c, manage, { first = false, last = false } = {}) {
   const isText = c.type === 'text';
   const active = isText && S.current.channelId === c.id;
   const unread = isText && isUnread(c.id);
   const n = isText ? mentionCount(c.id) : 0;
   const vcount = c.type === 'voice' ? S.voice.get(c.id)?.size || 0 : 0;
   const connected = c.type === 'voice' && myVoiceChannel() === c.id;
+  // Editar: quem gerencia os canais do servidor ou só este canal. Mover/arrastar: só quem gerencia os canais.
+  const editable = canManageChannel(s.id, c);
+  const flag = isText ? outboxFlag(c.id, active) : null;
   const row = h('div', {
     class: ['channel', c.type, active && 'active', unread && 'unread', connected && 'connected'],
     dataset: { channel: c.id },
   },
   h('button', {
     class: 'channel-btn', type: 'button',
-    attrs: { 'data-testid': 'channel-' + c.id, 'aria-label': (isText ? 'canal de texto ' : 'canal de voz ') + c.name + (n ? `, ${n} menção(ões)` : unread ? ', não lido' : ''), 'aria-current': active ? 'page' : null },
-    on: { click: () => { if (isText) go(s.id, c.id); else voice.joinChannel(c.id); closeNavIfPhone(); } },
-  }, icon(isText ? 'hash' : 'speaker', 18, 'ch-icon'), h('span', { class: 'ch-name', text: c.name })),
-  c.type === 'voice' && vcount ? h('span', { class: 'ch-count', text: `${vcount}/${Math.min(c.userLimit > 0 ? c.userLimit : Infinity, S.limits?.maxVoicePerRoom || 6)}` }) : null,
+    attrs: { 'data-testid': 'channel-' + c.id, 'aria-label': (isText ? 'canal de texto ' : 'canal de voz ') + (c.private ? 'privado ' : '') + c.name + (n ? `, ${n} menção(ões)` : unread ? ', não lido' : '') + (flag?.say || ''), 'aria-current': active ? 'page' : null },
+    on: {
+      click: () => { if (isText) go(s.id, c.id); else voice.joinChannel(c.id); closeNavIfPhone(); },
+      // Nome cortado pelas reticências: a dica mostra o nome inteiro.
+      pointerenter: (e) => { const nm = e.currentTarget.querySelector('.ch-name'); if (nm.scrollWidth > nm.clientWidth + 1) e.currentTarget.dataset.tip = c.name; else delete e.currentTarget.dataset.tip; },
+    },
+  }, icon(isText ? 'hash' : 'speaker', 18, 'ch-icon'), h('span', { class: 'ch-name', text: c.name }),
+  // Canal privado: cadeado depois do nome (só chega a quem já vê o canal; não diz quem foi liberado).
+  c.private ? h('span', { class: 'ch-lock', attrs: { 'data-testid': 'channel-lock', 'data-tip': 'Canal privado' } }, icon('lock', 12)) : null),
+  c.type === 'voice' && vcount ? h('span', { class: 'ch-count', text: `${vcount}/${Math.min(c.userLimit > 0 ? c.userLimit : Infinity, voiceCap())}` }) : null,
+  flag?.el || null,
   n ? h('span', { class: 'badge inline' }, String(n)) : null,
-  (manage || can(s.id, P.CREATE_INVITE)) ? h('span', { class: 'ch-tools' },
+  (editable || can(s.id, P.CREATE_INVITE)) ? h('span', { class: 'ch-tools' },
     can(s.id, P.CREATE_INVITE) ? iconBtn('userPlus', 'Criar convite', () => openInvite(s), { size: 14, cls: 'tiny' }) : null,
-    manage ? iconBtn('gear', 'Editar canal', () => openEditChannel(s, c), { size: 14, cls: 'tiny ch-gear' }) : null) : null);
+    editable ? iconBtn('gear', 'Editar canal', () => openEditChannel(s, c), { size: 14, cls: 'tiny ch-gear' }) : null) : null);
+  // Menu do canal: só o que a pessoa pode fazer (o servidor confere de novo cada ação).
   row.addEventListener('contextmenu', (e) => {
     e.preventDefault();
+    const canInvite = can(s.id, P.CREATE_INVITE);
     contextMenu(e.clientX, e.clientY, [
-      isText && { label: 'Marcar como lido', onClick: () => { const last = S.lastMessageIds.get(c.id); if (last) { S.readStates.set(c.id, { lastReadId: last, mentions: 0 }); POST(`/api/channels/${c.id}/ack`, { messageId: last }).catch(() => {}); emit('unread'); } } },
-      !isText && !connected && { label: 'Entrar no canal de voz', onClick: () => voice.joinChannel(c.id) },
-      !isText && connected && { label: 'Desconectar', danger: true, onClick: () => voice.leave() },
-      manage && 'sep',
-      manage && { label: 'Editar canal', onClick: () => openEditChannel(s, c) },
-      manage && { label: 'Mover para cima', onClick: () => moveChannel(s, c.id, -1) },
-      manage && { label: 'Mover para baixo', onClick: () => moveChannel(s, c.id, 1) },
+      isText && unread && { label: 'Marcar como lido', icon: 'check', onClick: () => markRead([c]) },
+      !isText && !connected && { label: 'Entrar no canal de voz', icon: 'phone', onClick: () => voice.joinChannel(c.id) },
+      !isText && connected && { label: 'Desconectar', icon: 'phoneOff', danger: true, onClick: () => voice.leave() },
+      canInvite && { label: 'Convidar pessoas', icon: 'userPlus', onClick: () => openInvite(s) },
       'sep',
-      { label: 'Copiar ID do canal', onClick: () => navigator.clipboard?.writeText(String(c.id)) },
-    ]);
+      editable && { label: 'Editar canal', icon: 'gear', onClick: () => openEditChannel(s, c) },
+      manage && !first && { label: 'Mover para cima', icon: 'arrowUp', onClick: () => moveChannel(s, c.id, -1) },
+      manage && !last && { label: 'Mover para baixo', icon: 'arrowDown', onClick: () => moveChannel(s, c.id, 1) },
+      manage && s.categories.length > 0 && { label: 'Mover para categoria…', icon: 'folder', onClick: () => moveToCategory(s, c) },
+      'sep',
+      editable && { label: 'Excluir canal', icon: 'trash', danger: true, onClick: () => deleteChannel(c) },
+      'sep',
+      { label: 'Copiar ID do canal', icon: 'copy', onClick: () => navigator.clipboard?.writeText(String(c.id)) },
+    ], { title: (isText ? '#' : '') + c.name });
   });
   if (manage) makeDraggable(row, s, 'channel', c.id);
   return row;
@@ -396,13 +492,21 @@ function makeDraggable(node, s, type, id) {
 // ===================================================================== cabeçalho do chat
 export function renderHeader() {
   if (!R.header) return;
+  // O cabeçalho é refeito quando presença, servidores ou abas mudam: guarda o foco (e o que estava sendo
+  // digitado na busca) para devolver depois, sem tirar quem navega pelo teclado do lugar.
+  const was = R.header.contains(document.activeElement) ? document.activeElement : null;
+  const focusKey = was ? was.dataset.testid || was.getAttribute('aria-label') : null;
+  const typed = was?.matches('.header-search') ? { v: was.value, a: was.selectionStart, b: was.selectionEnd } : null;
   clear(R.header);
+  R.header.classList.remove('friends-head', 'dm-head');
   const { serverId, channelId } = S.current;
   const right = h('div', { class: 'header-tools' });
   const searchInput = h('input', {
     class: 'header-search', type: 'search', placeholder: 'Buscar', attrs: { 'aria-label': 'Buscar mensagens', 'data-testid': 'search-input' },
   });
   searchInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && searchInput.value.trim()) openSearch(searchInput.value.trim()); });
+  // O ícone fica junto do campo (o rótulo acessível continua no aria-label do campo).
+  const searchWrap = h('div', { class: 'header-search-wrap' }, icon('search', 16), searchInput);
   // No celular o campo de busca não cabe no cabeçalho: um botão abre a busca numa janela.
   const searchBtn = iconBtn('search', 'Buscar mensagens', async () => {
     const q = await promptDialog({ title: 'Buscar mensagens', label: 'O que você procura?', confirmLabel: 'Buscar', maxLength: 200, help: 'Dica: de:usuario, tem:imagem, tem:arquivo, tem:link' + (serverId != null ? ', em:canal' : '') + '.' });
@@ -438,11 +542,24 @@ export function renderHeader() {
   } else if (channelId != null) {
     const d = S.dms.get(channelId);
     const u = d?.recipient ? S.users.get(d.recipient.id) || d.recipient : null;
-    R.header.append(
-      h('span', { class: 'header-at' }, icon('at', 20)),
-      h('h1', { class: 'header-title clickable', text: u ? u.displayName : 'Conta excluída', on: { click: (e) => u && openProfileCard(u.id, e.currentTarget, null) } }),
-      u ? h('span', { class: ['presence-dot', u.presence || 'offline'], attrs: { 'data-tip': PRESENCE_LABEL[u.presence || 'offline'] } }) : null,
-    );
+    if (u) {
+      // Quem é a outra pessoa: foto com presença, nome (abre o perfil) e o status por extenso.
+      const p = u.presence || 'offline';
+      const openCard = (e) => openProfileCard(u.id, R.header.querySelector('.dm-head-name') || e.currentTarget, null);
+      R.header.classList.add('dm-head');
+      R.header.append(
+        h('button', { class: 'dm-head-avatar', type: 'button', attrs: { tabindex: '-1', 'aria-hidden': 'true' }, on: { click: openCard } }, avatarEl(u, 28, { frame: null })),
+        h('div', { class: 'dm-head-text' },
+          h('h1', { class: 'header-title' }, h('button', {
+            class: 'dm-head-name', type: 'button', text: u.displayName, attrs: { 'data-tip': 'Ver perfil', 'data-testid': 'dm-head-name' }, on: { click: openCard },
+          })),
+          h('span', { class: 'dm-head-status', attrs: { 'data-testid': 'dm-head-status' } },
+            h('span', { class: ['presence-dot', p], attrs: { 'aria-hidden': 'true' } }),
+            h('span', { class: 'ellipsis', text: PRESENCE_LABEL[p] + (u.customStatus && p !== 'offline' ? ' · ' + u.customStatus : '') }))),
+      );
+    } else {
+      R.header.append(h('span', { class: 'header-at' }, icon('at', 20)), h('h1', { class: 'header-title', text: 'Conta excluída' }));
+    }
     if (u) {
       right.append(
         iconBtn('phone', 'Iniciar chamada de voz', () => voice.joinChannel(channelId)),
@@ -451,12 +568,34 @@ export function renderHeader() {
     }
     right.append(iconBtn('pin', 'Mensagens fixadas', (e) => openPins(channelId, e.currentTarget)));
   } else {
-    R.header.append(icon('users', 20, 'header-icon'), h('h1', { class: 'header-title', text: 'Amigos' }));
+    // Amigos: título e abas numa barra só (no tablet e no celular as abas descem para uma segunda linha do
+    // mesmo cabeçalho e "Adicionar amigo" vira um botão na linha do título, sem cobrir o contador de pendentes).
+    R.header.classList.add('friends-head');
+    R.header.append(icon('users', 20, 'header-icon'), h('h1', { class: 'header-title', text: 'Amigos' }),
+      h('span', { class: 'header-divider friends-divider' }), friendsTabs());
+    right.append(h('button', {
+      class: ['btn', 'primary', 'small', 'friends-add-head', F.tab === 'add' && 'active'], type: 'button',
+      attrs: { 'data-testid': 'friends-add', 'aria-label': 'Adicionar amigo', 'aria-pressed': String(F.tab === 'add') },
+      on: { click: () => openFriendsTab('add') },
+    }, icon('userPlus', 16), h('span', { text: 'Adicionar' })));
   }
-  if (channelId != null) right.append(searchInput, searchBtn);
+  if (channelId != null) right.append(searchWrap, searchBtn);
   right.append(iconBtn('inbox', 'Menções recentes', (e) => openMentions(e.currentTarget)));
   R.header.append(right);
+  if (focusKey) {
+    const back = [...R.header.querySelectorAll('button, input')].find((e) => (e.dataset.testid || e.getAttribute('aria-label')) === focusKey && e.getClientRects().length);
+    if (back) {
+      if (typed) { back.value = typed.v; back.setSelectionRange?.(typed.a, typed.b); }
+      back.focus({ preventScroll: true });
+    }
+  }
 }
+
+// O botão "Adicionar amigo" do cabeçalho acompanha a aba aberta.
+on('friends-tab', () => {
+  const b = R.header?.querySelector('.friends-add-head');
+  if (b) { b.classList.toggle('active', F.tab === 'add'); b.setAttribute('aria-pressed', String(F.tab === 'add')); }
+});
 
 // ===================================================================== lista de membros
 export function renderMembers() {
@@ -482,7 +621,8 @@ export function renderMembers() {
   ];
   for (const [title, list] of groups) {
     if (!list.length) continue;
-    R.members.append(h('h3', { class: 'members-title', text: `${title} — ${list.length}` }));
+    // Cabeçalho do grupo: nome + contador em etiqueta.
+    R.members.append(h('h3', { class: 'members-title' }, h('span', { text: title }), h('span', { class: 'members-count', text: String(list.length) })));
     for (const x of list.sort(sortName)) {
       const off = title === 'Offline';
       const row = h('button', {
@@ -493,7 +633,7 @@ export function renderMembers() {
       h('div', { class: 'member-text' },
         h('span', { class: 'member-name' },
           h('span', { class: ['ellipsis', 'role-' + x.m.role], text: nameOf(x.u.id, serverId), style: { color: userColor(x.u.id) } }),
-          x.m.role === 'owner' ? h('span', { class: 'crown', attrs: { 'data-tip': 'Dono do servidor' } }, icon('crown', 14)) : null,
+          x.m.role === 'owner' ? h('span', { class: 'crown', attrs: { 'data-tip': 'Dono do servidor' } }, icon('key', 14)) : null,
           x.m.role === 'mod' ? h('span', { class: 'mod-icon', attrs: { 'data-tip': 'Moderador' } }, icon('shield', 14)) : null,
           x.u.plus ? plusBadge(true) : null),
         off ? null : x.u.activity ? activityLine(x.u.activity, 'member-status') : x.u.customStatus ? h('span', { class: 'member-status', text: x.u.customStatus }) : null));
@@ -509,9 +649,19 @@ export function renderUserPanel() {
   clear(R.userPanel);
   const me = S.me;
   const prefs = voice.prefs;
+  // No pé da doca: microfone, fone e engrenagem (empilhados) e, por último, o seu avatar. O nome, o status e a
+  // atividade aparecem na dica e no painel que o avatar abre.
+  const sub = me.activity ? null : me.customStatus || PRESENCE_LABEL[me.presenceSetting] || '';
   R.userPanel.append(
+    h('div', { class: 'me-tools' },
+      withAudioMenu(iconBtn(prefs.muted || voice.speakBlocked() ? 'micOff' : 'mic',
+        voice.speakBlocked() ? 'Sem permissão para falar neste canal (clique direito: opções de áudio)' : prefs.muted ? 'Ativar microfone (clique direito: opções de áudio)' : 'Silenciar microfone (clique direito: opções de áudio)',
+        () => voice.toggleMute(), { cls: prefs.muted || voice.speakBlocked() ? 'red' : '' })),
+      withAudioMenu(iconBtn(prefs.deafened ? 'headphonesOff' : 'headphones', prefs.deafened ? 'Ativar áudio (clique direito: opções de áudio)' : 'Ensurdecer (clique direito: opções de áudio)', () => voice.toggleDeafen(), { cls: prefs.deafened ? 'red' : '' })),
+      gearWithReports()),
     h('button', {
-      class: 'me-btn', type: 'button', attrs: { 'aria-label': 'Abrir o seu perfil (status, áudio e configurações)', 'aria-haspopup': 'dialog', 'data-testid': 'me-button' },
+      class: 'me-btn', type: 'button',
+      attrs: { 'aria-label': `Abrir o seu perfil, ${me.displayName} (status, áudio e configurações)`, 'aria-haspopup': 'dialog', 'data-testid': 'me-button', 'data-tip': sub ? `${me.displayName} · ${sub}` : me.displayName },
       on: {
         click: (e) => {
           // currentTarget só vale durante o clique: pega a âncora antes do import assíncrono.
@@ -520,15 +670,17 @@ export function renderUserPanel() {
         },
       },
     },
-    avatarEl(me, 32, { presence: true }),
-    h('div', { class: 'me-text' },
-      h('span', { class: 'me-name' }, h('span', { class: 'ellipsis', text: me.displayName }), me.plus ? plusBadge(true) : null),
-      me.activity ? activityLine(me.activity, 'me-sub') : h('span', { class: 'me-sub', text: me.customStatus || '@' + me.username }))),
-    h('div', { class: 'me-tools' },
-      withAudioMenu(iconBtn(prefs.muted ? 'micOff' : 'mic', prefs.muted ? 'Ativar microfone (clique direito: opções de áudio)' : 'Silenciar microfone (clique direito: opções de áudio)', () => voice.toggleMute(), { cls: prefs.muted ? 'red' : '' })),
-      withAudioMenu(iconBtn(prefs.deafened ? 'headphonesOff' : 'headphones', prefs.deafened ? 'Ativar áudio (clique direito: opções de áudio)' : 'Ensurdecer (clique direito: opções de áudio)', () => voice.toggleDeafen(), { cls: prefs.deafened ? 'red' : '' })),
-      iconBtn('gear', 'Configurações do usuário', () => openUserSettings())),
+    avatarEl(me, 40, { presence: true })),
   );
+}
+
+/** Engrenagem das configurações; para a equipe do Papo, com o número de denúncias esperando análise. */
+function gearWithReports() {
+  const n = (S.me.admin || S.me.moderator) ? S.modPending : 0;
+  const label = n ? `Configurações do usuário (${n === 1 ? '1 denúncia esperando' : n + ' denúncias esperando'} análise)` : 'Configurações do usuário';
+  const btn = iconBtn('gear', label, () => openUserSettings(), { cls: n ? 'dn-gear' : '' });
+  if (n) btn.append(h('span', { class: 'dn-gear-badge', attrs: { 'aria-hidden': 'true', 'data-testid': 'dn-gear-badge' }, text: n > 99 ? '99+' : String(n) }));
+  return btn;
 }
 
 /** Clique com o botão direito no microfone/fone: escolher entrada, saída e supressão de ruído. */

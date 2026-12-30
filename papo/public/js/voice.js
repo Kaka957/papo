@@ -12,19 +12,33 @@
 //  - três modos: "chamada" (ocupa a área principal), "acoplado" (acima da conversa, altura ajustável) e "mini";
 //  - grade calculada pelo tamanho real da área (ResizeObserver): maximizar, redimensionar ou entrar em tela cheia
 //    nunca distorce nem some com os vídeos; o destaque respeita a proporção real da tela compartilhada.
+//
+// Friend-PC (Etapa 10), na MESMA malha de conexões (nenhuma infraestrutura nova):
+//  - som do computador junto com a tela (app do Windows: sem as vozes da chamada; navegador: o que ele permitir);
+//  - ponteiros e marcações por canais de dados de cada conexão (friendpc.js) — só uma camada sobre o vídeo;
+//  - quem compartilha vê o que está enviando, quem está vendo, escolhe a qualidade e pode trocar ou parar na hora;
+//  - o vídeo da tela fica pausado para quem não está olhando (economiza internet e processador de quem envia).
 import { h, icon, iconBtn, clear } from './dom.js';
-import { S, emit, nameOf, findChannel, userColor, myVoiceChannel } from './state.js';
+import { S, emit, on, nameOf, findChannel, userColor, myVoiceChannel, CHANNEL_PERM, canInChannel } from './state.js';
 import { POST, getConnId, beacon } from './api.js';
-import { toast, toastError, avatarEl, modal, contextMenu, popout } from './ui.js';
+import { toast, toastError, avatarEl, modal, contextMenu, popout, confirmDialog } from './ui.js';
 import { sounds, startRinging, stopRinging } from './sounds.js';
+import * as fpc from './friendpc.js';
 
 const PREF_KEY = 'papo.voice';
 export const prefs = Object.assign({
   muted: false, deafened: false, inputId: '', outputId: '', cameraId: '',
   noiseSuppression: true, echoCancellation: true, autoGainControl: true,
+  screenQuality: 'auto', // qualidade da tela compartilhada: auto | text | motion | saver
 }, (() => { try { return JSON.parse(localStorage.getItem(PREF_KEY) || '{}'); } catch { return {}; } })());
 const savePrefs = () => { try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch { /* armazenamento indisponível */ } };
-const soundOn = () => localStorage.getItem('papo.sounds') !== '0' && S.me?.presenceSetting !== 'dnd';
+// Sons de voz e chamadas (entrar/sair, microfone): chave própria desde a Etapa 7; quem só tinha desligado os sons
+// em geral (papo.sounds) continua sem eles.
+const soundOn = () => (localStorage.getItem('papo.voiceSounds') ?? localStorage.getItem('papo.sounds')) !== '0' && S.me?.presenceSetting !== 'dnd';
+// Toque de chamada recebida (Configurações > Notificações > Sons).
+const ringOn = () => localStorage.getItem('papo.ringtone') !== '0';
+// Qualidade da câmera (Configurações > Voz e vídeo): 'hd' = 720p (padrão) | 'sd' = 360p, economiza internet.
+const camSize = () => (prefs.camQuality === 'sd' ? { width: 640, height: 360 } : { width: 1280, height: 720 });
 
 // Identifica ESTA página para o servidor: recarregar gera outra e os outros participantes descartam a conexão antiga.
 const RTC_SESSION = (crypto.randomUUID?.() || Math.random().toString(36).slice(2) + Date.now().toString(36)).replace(/[^\w-]/g, '').slice(0, 48);
@@ -61,13 +75,16 @@ export function onNavigate() {
 }
 
 // ===================================================================== mídia local
+/** O canal desligou o cancelamento de ruído? (aceita false ou 0: versões antigas do servidor mandavam o número) */
+const channelNoiseOff = (ch) => ch?.noiseCancellation === false || ch?.noiseCancellation === 0;
 function micConstraints(channelId = null) {
   const ch = channelId ? findChannel(channelId)?.channel : null;
   return {
     audio: {
       deviceId: prefs.inputId ? { exact: prefs.inputId } : undefined,
       echoCancellation: prefs.echoCancellation !== false,
-      noiseSuppression: ch?.noiseCancellation === false ? false : prefs.noiseSuppression !== false,
+      // Canal com cancelamento desligado vale para todos nele; ligado, vale a preferência de cada pessoa.
+      noiseSuppression: channelNoiseOff(ch) ? false : prefs.noiseSuppression !== false,
       autoGainControl: prefs.autoGainControl !== false,
     },
     video: false,
@@ -89,7 +106,7 @@ async function getMic(channelId = null) {
 }
 async function getCam() {
   const want = (id) => navigator.mediaDevices.getUserMedia({
-    video: { deviceId: id ? { exact: id } : undefined, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } },
+    video: { deviceId: id ? { exact: id } : undefined, width: { ideal: camSize().width }, height: { ideal: camSize().height }, frameRate: { ideal: 30, max: 30 } },
     audio: false,
   });
   try { return await want(prefs.cameraId); } catch (e) {
@@ -101,9 +118,11 @@ const mediaError = (e) => (e?.name === 'NotAllowedError' ? 'permissão negada' :
   : e?.name === 'NotReadableError' ? 'o aparelho está sendo usado por outro programa' : e?.message || 'erro desconhecido');
 
 function applyMicEnabled() {
-  const enabled = !prefs.muted && !prefs.deafened;
+  const enabled = !prefs.muted && !prefs.deafened && !speakBlocked();
   session?.mic?.getAudioTracks().forEach((t) => { t.enabled = enabled; });
 }
+/** Na chamada atual, as regras do canal não deixam esta pessoa falar (o servidor também a mantém muda). */
+export const speakBlocked = () => !!session && session.canSpeak === false;
 function applyDeafen() {
   if (!session) return;
   for (const p of session.peers.values()) applyPeerAudio(p);
@@ -116,21 +135,46 @@ const volumes = (() => { try { return JSON.parse(localStorage.getItem(VOL_KEY) |
 const saveVolumes = () => { try { localStorage.setItem(VOL_KEY, JSON.stringify(volumes)); } catch { /* armazenamento indisponível */ } };
 export function userVolume(uid) { const v = Number(volumes[uid]?.v); return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 1; }
 export const userMutedLocally = (uid) => !!volumes[uid]?.m;
+// O som da TELA de cada pessoa tem volume próprio (sv/sm): baixar o jogo do amigo não abaixa a voz dele.
+export function screenVolume(uid) { const v = Number(volumes[uid]?.sv); return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 1; }
+export const screenMutedLocally = (uid) => !!volumes[uid]?.sm;
 function applyPeerAudio(peer) {
   for (const a of peer.audioEls.values()) {
-    a.volume = userVolume(peer.userId);
-    a.muted = prefs.deafened || userMutedLocally(peer.userId);
+    const scr = a.dataset.kind === 'screen';
+    a.volume = scr ? screenVolume(peer.userId) : userVolume(peer.userId);
+    a.muted = prefs.deafened || (scr ? screenMutedLocally(peer.userId) : userMutedLocally(peer.userId));
   }
 }
 function storeVolume(uid, patch) {
   const next = { ...volumes[uid], ...patch };
-  if ((next.v == null || next.v === 1) && !next.m) delete volumes[uid]; else volumes[uid] = next;
+  const plain = (next.v == null || next.v === 1) && !next.m && (next.sv == null || next.sv === 1) && !next.sm;
+  if (plain) delete volumes[uid]; else volumes[uid] = next;
   saveVolumes();
   const p = session?.peers.get(uid);
   if (p) applyPeerAudio(p);
 }
 export function setUserVolume(uid, v) { storeVolume(uid, { v: Math.round(Math.min(1, Math.max(0, Number(v) || 0)) * 100) / 100 }); }
 export function setUserMutedLocally(uid, m) { storeVolume(uid, { m: !!m }); renderCallStage(); emit('voice'); }
+export function setScreenVolume(uid, v) { storeVolume(uid, { sv: Math.round(Math.min(1, Math.max(0, Number(v) || 0)) * 100) / 100 }); }
+export function setScreenMutedLocally(uid, m) { storeVolume(uid, { sm: !!m }); renderCallStage(); }
+
+/** Volume do som da tela que `uid` compartilha (só neste aparelho). */
+export function openScreenVolumeMenu(uid, anchor) {
+  const name = nameOf(uid);
+  const value = h('span', { class: 'vol-value' });
+  const range = h('input', { type: 'range', min: 0, max: 100, step: 1, value: Math.round(screenVolume(uid) * 100), class: 'vol-range', attrs: { 'aria-label': 'Volume do som da tela de ' + name, 'data-testid': 'screen-volume' } });
+  const mute = h('input', { type: 'checkbox', checked: screenMutedLocally(uid), attrs: { 'data-testid': 'screen-local-mute' } });
+  const paint = () => { value.textContent = range.value + '%'; range.style.setProperty('--fill', range.value + '%'); };
+  range.addEventListener('input', () => { setScreenVolume(uid, range.value / 100); paint(); });
+  mute.addEventListener('change', () => setScreenMutedLocally(uid, mute.checked));
+  paint();
+  popout(anchor, h('div', { class: 'vol-menu' },
+    h('div', { class: 'vol-head' }, h('span', { class: 'vol-icon' }, icon('screen', 20)), h('div', { class: 'vol-who' }, h('strong', { class: 'ellipsis', text: 'Som da tela de ' + name }), h('span', { class: 'muted small', text: 'Separado da voz. Só muda o que você ouve.' }))),
+    h('div', { class: 'vol-row' }, h('span', { class: 'label', text: 'Volume' }), value),
+    range,
+    h('label', { class: 'check' }, mute, h('span', { text: 'Silenciar o som da tela para mim' }))),
+  { placement: 'bottom', cls: 'vol-pop' });
+}
 
 /** Janela de volume de uma pessoa (âncora: elemento ou {x, y}). */
 export function openVolumeMenu(uid, anchor) {
@@ -169,21 +213,33 @@ export async function joinChannel(channelId, { video = false } = {}) {
   const isServer = !!findChannel(channelId)?.server;
   viewMode = isServer ? 'full' : 'docked';
   lastBigMode = viewMode;
+  const joinCh = findChannel(channelId)?.channel;
   session = {
     channelId, peers: new Map(), mic, cam: null, screen: null, iceServers: S.iceServers || [], screenLimits: S.limits?.screen,
-    audioLimits: { bitrate: findChannel(channelId)?.channel?.audioBitrate || 64000 }, sendQueue: Promise.resolve(), joining: true,
+    audioLimits: { bitrate: joinCh?.audioBitrate || 64000 }, sendQueue: Promise.resolve(), joining: true,
     startedAt: Date.now(), pendingGen: new Map(),
+    // Friend-PC: som do computador, interação e quem está vendo a minha tela
+    screenAudio: null, screenAudioStatus: '', screenAudioReason: '', screenAudioMuted: false,
+    screenInteract: false, screenBlocked: new Set(), watchers: new Map(), fpcRequests: new Set(),
+    screenOut: null, screenIn: new Map(),
+    canSpeak: canInChannel(joinCh, CHANNEL_PERM.SPEAK), // até a resposta do servidor, vale o que a estrutura do servidor diz
+    micNoise: mic ? micConstraints(channelId).audio.noiseSuppression : null,
   };
   applyMicEnabled();
   watchLevel(S.me.id, mic);
   renderAll();
   try {
-    const res = await POST('/api/voice/join', { channelId, muted: prefs.muted || !mic, deafened: prefs.deafened, rtcSession: RTC_SESSION });
+    const res = await POST('/api/voice/join', { channelId, muted: prefs.muted || !mic || !session.canSpeak, deafened: prefs.deafened, rtcSession: RTC_SESSION });
     if (!session || session.channelId !== channelId) return;
     session.joining = false;
     session.iceServers = res.iceServers || [];
     session.screenLimits = res.screen || session.screenLimits;
     session.audioLimits = res.audio || session.audioLimits;
+    if (Number.isInteger(res.myPerms)) session.canSpeak = (res.myPerms & CHANNEL_PERM.SPEAK) !== 0;
+    applyMicEnabled();
+    if (!session.canSpeak) toast('Você entrou sem permissão para falar neste canal: seu microfone fica desligado.', 'info', 6000);
+    // O servidor é quem manda na configuração do canal: se ela mudou desde que a tela foi montada, o microfone se ajusta.
+    await applyChannelAudio();
     setRoomStates(channelId, res.participants);
     for (const p of res.participants) if (p.userId !== S.me.id && !session.peers.has(p.userId)) createPeer(p.userId, true);
     if (soundOn()) sounds.join();
@@ -208,9 +264,12 @@ export async function leave(silent = false) {
 
 function teardown() {
   if (!session) return;
+  for (const w of session.watchers.values()) clearTimeout(w.timer);
   for (const p of session.peers.values()) closePeer(p);
   for (const s of [session.mic, session.cam, session.screen]) s?.getTracks().forEach((t) => t.stop());
+  session.screenAudio?.stop();
   session = null;
+  fpc.reset(); // marcações e ponteiros não ficam na memória depois da chamada
   for (const v of videoEls.values()) v.srcObject = null;
   videoEls.clear();
   for (const l of levels.values()) { try { l.src.disconnect(); } catch { /* ignora */ } }
@@ -229,7 +288,7 @@ export async function rejoinAfterReconnect() {
   if (!session || session.joining) return;
   const s = session;
   try {
-    const res = await POST('/api/voice/join', { channelId: s.channelId, muted: prefs.muted || !s.mic, deafened: prefs.deafened, rtcSession: RTC_SESSION });
+    const res = await POST('/api/voice/join', { channelId: s.channelId, muted: prefs.muted || !s.mic || speakBlocked(), deafened: prefs.deafened, rtcSession: RTC_SESSION });
     if (session !== s) return;
     setRoomStates(s.channelId, res.participants);
     pushState();
@@ -254,11 +313,17 @@ function setRoomStates(channelId, list) {
 function pushState() {
   if (!session) return;
   POST('/api/voice/state', {
-    muted: prefs.muted || !session.mic, deafened: prefs.deafened,
+    muted: prefs.muted || !session.mic || speakBlocked(), deafened: prefs.deafened,
     video: !!session.cam, screen: !!session.screen,
     camStream: session.cam?.id || null, screenStream: session.screen?.id || null,
+    // Friend-PC: o servidor guarda e repassa; só vale para a minha própria transmissão.
+    screenAudio: screenAudioLive(), screenInteract: !!session.screen && session.screenInteract,
+    screenBlocked: session.screen ? [...session.screenBlocked] : [], screenSurface: session.screen ? SCREEN_SURFACES_SENT.has(session.screenSurface) ? session.screenSurface : '' : '',
   }).catch(() => {});
 }
+const SCREEN_SURFACES_SENT = new Set(['monitor', 'window', 'browser']);
+/** Estou mandando o som do computador agora? (faixa viva e não pausada) */
+const screenAudioLive = () => !!session?.screen && !!session.screenAudio && session.screenAudio.readyState === 'live' && !session.screenAudioMuted;
 
 // ===================================================================== conexões (peers)
 function signal(to, data) {
@@ -296,6 +361,14 @@ function createPeer(userId, initiator, gen = 0) {
     renderVoicePanel();
     renderCallStage();
   };
+  // Friend-PC: dois canais de dados combinados (os dois lados criam com o mesmo id; nada a mais na sinalização).
+  // 7 = confiável e em ordem (traços, destaques, limpar, "estou vendo"); 8 = rápido, sem reenvio (ponteiro).
+  try {
+    peer.dc = pc.createDataChannel('papo-fpc', { negotiated: true, id: 7, ordered: true });
+    peer.dcLive = pc.createDataChannel('papo-fpc-live', { negotiated: true, id: 8, ordered: false, maxRetransmits: 0 });
+    for (const ch of [peer.dc, peer.dcLive]) ch.onmessage = (e) => { if (session?.peers.get(userId) === peer) fpc.receive(userId, e.data); };
+    peer.dc.onopen = () => { if (session?.peers.get(userId) === peer) fpc.peerOpen(userId); };
+  } catch { /* sem canais de dados: a chamada funciona, só sem a interação */ }
   if (initiator) addLocalTracks(peer);
   return peer;
 }
@@ -311,7 +384,11 @@ function addLocalTracks(peer) {
     peer.audioTransceiver = pc.addTransceiver('audio', { direction: 'recvonly' });
   }
   if (session.cam) peer.senders.cam = pc.addTrack(session.cam.getVideoTracks()[0], session.cam);
-  if (session.screen) peer.senders.screen = pc.addTrack(session.screen.getVideoTracks()[0], session.screen);
+  if (session.screen) {
+    peer.senders.screen = pc.addTrack(session.screen.getVideoTracks()[0], session.screen);
+    // O som do computador vai na MESMA transmissão da tela: quem recebe sabe que não é a voz.
+    if (session.screenAudio?.readyState === 'live') peer.senders.screenAudio = pc.addTrack(session.screenAudio, session.screen);
+  }
 }
 function preferOpus(peer) {
   if (session.audioLimits?.codec !== 'opus') return;
@@ -324,11 +401,21 @@ function preferOpus(peer) {
 }
 
 function closePeer(peer) {
+  for (const ch of [peer.dc, peer.dcLive]) { try { ch?.close(); } catch { /* ignora */ } }
   try { peer.pc.close(); } catch { /* ignora */ }
   for (const a of peer.audioEls.values()) { a.srcObject = null; a.remove(); }
+  peer.audioEls.clear();
   const l = levels.get(peer.userId);
   if (l) { try { l.src.disconnect(); } catch { /* ignora */ } levels.delete(peer.userId); }
   speaking.delete(peer.userId);
+  session?.screenIn.delete(peer.userId);
+  // Conexão fechada = nada mais dessa pessoa na tela (ponteiro, marcações, pedido) e nada da tela dela aqui.
+  fpc.forgetUser(peer.userId);
+  if (session) {
+    const w = session.watchers.get(peer.userId);
+    if (w) { clearTimeout(w.timer); session.watchers.delete(peer.userId); }
+    session.fpcRequests.delete(peer.userId);
+  }
 }
 
 /** Recria a conexão com uma pessoa (só o lado "impolite" recria; o outro descarta a antiga ao receber o reset). */
@@ -411,18 +498,40 @@ export function onPeerLeft({ userId, channelId }) {
   renderAll();
 }
 
+/** O som desta transmissão é o da TELA (e não a voz)? Vem junto com o vídeo da tela ou é a transmissão que a
+ * pessoa anunciou como tela. */
+function isScreenStream(uid, stream) {
+  if (stream.getVideoTracks().length) return true;
+  const st = session && S.voice.get(session.channelId)?.get(uid);
+  return !!st?.screenStream && st.screenStream === stream.id;
+}
+/** Tira os players do som da tela que acabou (sem isso o elemento ficava preso na memória e podia duplicar). */
+function cleanupScreenAudio(peer, onlyStreamId = null) {
+  for (const [sid, a] of [...peer.audioEls]) {
+    if (a.dataset.kind !== 'screen' || (onlyStreamId && sid !== onlyStreamId)) continue;
+    if (onlyStreamId && peer.streams.get(sid)?.getAudioTracks().length) continue;
+    a.srcObject = null;
+    a.remove();
+    peer.audioEls.delete(sid);
+  }
+}
+
 function onTrack(peer, e) {
   const stream = e.streams[0] || new MediaStream([e.track]);
   peer.streams.set(stream.id, stream);
   if (e.track.kind === 'audio' && !peer.audioEls.has(stream.id)) {
+    const kind = isScreenStream(peer.userId, stream) ? 'screen' : 'mic';
     const a = new Audio();
     a.autoplay = true;
+    a.dataset.kind = kind;
     a.srcObject = stream;
     if (prefs.outputId && a.setSinkId) a.setSinkId(prefs.outputId).catch(() => {});
     a.play().catch(() => {});
     peer.audioEls.set(stream.id, a);
-    applyPeerAudio(peer); // volume e "silenciar para mim" desta pessoa
-    watchLevel(peer.userId, stream);
+    applyPeerAudio(peer); // volume e "silenciar para mim" desta pessoa (a tela tem volume próprio)
+    // Só a VOZ acende o anel de "falando": som de jogo ou vídeo não pode parecer que a pessoa está falando.
+    if (kind === 'mic') watchLevel(peer.userId, stream);
+    else stream.addEventListener('removetrack', () => cleanupScreenAudio(peer, stream.id));
   }
   const rerender = () => renderCallStage();
   e.track.addEventListener('unmute', rerender);
@@ -432,10 +541,10 @@ function onTrack(peer, e) {
   renderCallStage();
 }
 
-/** Limites de qualidade: tela Grátis 720p/30, Plus 1080p/60; câmera 720p/30. */
+/** Limites de qualidade: tela Grátis 720p/30, Plus 1080p/60 (ou menos, pela qualidade escolhida); câmera 720p/30. */
 function applySenderLimits(peer) {
-  const L = session?.screenLimits || { width: 1280, height: 720, fps: 30 };
-  const set = async (sender, maxBitrate, maxFramerate) => {
+  const P = screenProfile(session?.screenLimits);
+  const set = async (sender, maxBitrate, maxFramerate, pref = null, active = null) => {
     if (!sender?.track) return;
     try {
       const params = sender.getParameters();
@@ -443,12 +552,15 @@ function applySenderLimits(peer) {
       params.encodings[0].maxBitrate = maxBitrate;
       if (Number.isFinite(maxFramerate)) {
         params.encodings[0].maxFramerate = maxFramerate;
-        params.degradationPreference = maxFramerate > 30 ? 'maintain-framerate' : 'maintain-resolution';
+        params.degradationPreference = pref || (maxFramerate > 30 ? 'maintain-framerate' : 'maintain-resolution');
       }
+      if (active != null) params.encodings[0].active = active;
       await sender.setParameters(params);
+      if (active != null) peer.screenPaused = !active;
     } catch { /* ainda negociando: aplicado depois */ }
   };
-  set(peer.senders.screen, L.bitrate || (L.fps > 30 ? 6_000_000 : 2_500_000), L.fps);
+  set(peer.senders.screen, session?.debugCap ? Math.min(P.bitrate, session.debugCap) : P.bitrate, P.fps, P.pref, screenWanted(peer.userId));
+  set(peer.senders.screenAudio, SCREEN_AUDIO_BITRATE, null);
   set(peer.senders.cam, 1_200_000, 30);
   set(peer.senders.mic, session?.audioLimits?.bitrate || 64000, null);
 }
@@ -469,6 +581,7 @@ setInterval(() => {
 
 // ===================================================================== controles
 export async function toggleMute() {
+  if (speakBlocked()) { toast('Você não tem permissão para falar neste canal.', 'error'); return; }
   if (session && !session.mic && prefs.muted === false) prefs.muted = true; // estava "mudo" por falta de microfone
   if (session && !session.mic && prefs.muted) {
     // Entrou só ouvindo (sem permissão/aparelho): tenta pegar o microfone agora.
@@ -476,6 +589,7 @@ export async function toggleMute() {
       const mic = await getMic(session.channelId);
       if (!session) { mic.getTracks().forEach((t) => t.stop()); return; }
       session.mic = mic;
+      session.micNoise = micConstraints(session.channelId).audio.noiseSuppression;
       const track = mic.getAudioTracks()[0];
       for (const p of session.peers.values()) {
         const tr = p.audioTransceiver || p.pc.getTransceivers().find((t) => t.receiver.track?.kind === 'audio' && !t.sender.track);
@@ -538,43 +652,359 @@ export async function toggleCamera() {
   } finally { camBusy = false; }
 }
 
+// ===================================================================== compartilhar a tela (Friend-PC)
+const DEFAULT_SCREEN = { width: 1280, height: 720, fps: 30 };
+const SCREEN_AUDIO_BITRATE = 128_000; // som do computador (música, jogo): mais que a voz
+const PAUSE_AFTER_MS = 3000;          // quem não está olhando a tela há 3 s deixa de receber o vídeo dela
+// Som do computador SEM o tratamento feito para voz (cancelamento de eco, supressão de ruído e volume automático
+// estragam música e jogo) e pedindo para o navegador deixar de fora o som desta própria página (as vozes da chamada).
+const SYSTEM_AUDIO = { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: { ideal: 2 }, restrictOwnAudio: true, suppressLocalAudioPlayback: false };
+
+/** Qualidades da tela: nunca passam do limite do plano (o servidor informa ao entrar) nem prometem mais que isso. */
+export const SCREEN_QUALITY = {
+  auto: { label: 'Automática', hint: 'O Papo escolhe pelo que você compartilha' },
+  text: { label: 'Nitidez', hint: 'Textos, código e planilhas: prioriza a resolução' },
+  motion: { label: 'Fluidez', hint: 'Jogos e vídeos: prioriza os quadros por segundo' },
+  saver: { label: 'Economia', hint: 'Internet fraca: até 720p a 15 qps' },
+};
+export function screenProfile(limits, q = prefs.screenQuality) {
+  const L = limits || DEFAULT_SCREEN;
+  const base = { width: L.width, height: L.height, fps: L.fps, bitrate: L.bitrate || (L.fps > 30 ? 6_000_000 : 2_500_000) };
+  if (q === 'text') return { ...base, fps: Math.min(base.fps, 30), hint: 'detail', pref: 'maintain-resolution' };
+  if (q === 'motion') return { ...base, hint: 'motion', pref: 'maintain-framerate' };
+  if (q === 'saver') return { width: Math.min(base.width, 1280), height: Math.min(base.height, 720), fps: Math.min(base.fps, 15), bitrate: Math.min(base.bitrate, 1_000_000), hint: 'detail', pref: 'maintain-resolution' };
+  return { ...base, hint: base.fps > 30 ? 'motion' : 'detail', pref: base.fps > 30 ? 'maintain-framerate' : 'maintain-resolution' };
+}
+
+let capsPromise = null;
+/**
+ * O que este aparelho consegue mandar junto com a tela:
+ *  - 'exclude-self': app do Windows atualizado — som do computador SEM o som do próprio app (as vozes da chamada);
+ *  - 'browser': Chrome/Edge — o som que o navegador oferecer no seletor (aba; tela inteira só no Windows/ChromeOS);
+ *  - 'update-app': app do Windows antigo (mandaria as vozes de volta: não pedimos o som);
+ *  - 'unsupported': navegador ou sistema que não envia som com a tela.
+ */
+export function screenCaps() {
+  capsPromise ||= (async () => {
+    if (!navigator.mediaDevices?.getDisplayMedia) return { video: false, systemAudio: 'unsupported', reason: 'Este navegador não permite compartilhar a tela.' };
+    const native = window.papoNative;
+    if (native) {
+      if (typeof native.screen?.caps !== 'function') return { video: true, systemAudio: 'update-app', reason: 'Atualize o app do Papo para Windows para enviar o som do computador junto com a tela.' };
+      try {
+        const c = await native.screen.caps();
+        return { video: true, systemAudio: c?.systemAudio === 'exclude-self' ? 'exclude-self' : 'unsupported', reason: String(c?.reason || 'Este computador não permite enviar o som junto com a tela.') };
+      } catch {
+        capsPromise = null;
+        return { video: true, systemAudio: 'unsupported', reason: 'Não foi possível verificar o som do computador neste app.' };
+      }
+    }
+    const chromium = !!navigator.userAgentData?.brands?.some((b) => /Chromium|Google Chrome|Microsoft Edge/.test(b.brand)) || /\b(Chrome|Edg)\//.test(navigator.userAgent);
+    if (!chromium) return { video: true, systemAudio: 'unsupported', reason: 'Este navegador não envia o som junto com a tela. Use o Chrome, o Edge ou o app do Papo para Windows.' };
+    return { video: true, systemAudio: 'browser', reason: '' };
+  })();
+  return capsPromise;
+}
+
+async function captureScreen(L, caps) {
+  const wantAudio = caps.systemAudio === 'exclude-self' || caps.systemAudio === 'browser';
+  const req = (audio) => ({
+    video: { width: { ideal: L.width, max: L.width }, height: { ideal: L.height, max: L.height }, frameRate: { ideal: L.fps, max: L.fps } },
+    audio: audio ? SYSTEM_AUDIO : false,
+    selfBrowserSurface: 'exclude',
+    surfaceSwitching: 'include',
+    ...(audio ? { systemAudio: 'include' } : {}),
+  });
+  try { return await navigator.mediaDevices.getDisplayMedia(req(wantAudio)); } catch (e) {
+    // Navegador que não aceita o pedido de som: tenta só a tela (cancelar ou negar não chegam aqui).
+    if (wantAudio && ['TypeError', 'NotSupportedError', 'OverconstrainedError'].includes(e?.name)) return navigator.mediaDevices.getDisplayMedia(req(false));
+    throw e;
+  }
+}
+
+/** O som capturado é seguro de mandar? 'on' | 'echo-risk' (pode levar as vozes da chamada) | 'none' | 'update-app' | 'unsupported'. */
+function classifyScreenAudio(track, caps) {
+  if (!track) return caps.systemAudio === 'update-app' || caps.systemAudio === 'unsupported' ? caps.systemAudio : 'none';
+  if (caps.systemAudio === 'exclude-self') return 'on'; // o seletor do app captura sem o som do próprio app
+  const st = track.getSettings?.() || {};
+  if (String(st.deviceId || '').startsWith('web-contents-media-stream:')) return 'on'; // uma aba: só o som dela
+  if (st.restrictOwnAudio === true) return 'on'; // o navegador confirmou que deixou esta página de fora
+  return 'echo-risk';
+}
+function screenAudioReason(status, caps) {
+  if (status === 'none') {
+    return window.papoNative ? 'Você deixou "Incluir o som do computador" desligado. Use "Trocar" para escolher de novo.'
+      : 'O som não foi incluído. No Chrome e no Edge, ligue a opção de compartilhar o áudio ao escolher a aba ou a tela (use "Trocar" para escolher de novo).';
+  }
+  if (status === 'update-app' || status === 'unsupported') return caps.reason;
+  if (status === 'echo-risk') return 'O navegador não separa as vozes da chamada do som do computador: enviando, os outros ouviriam a própria voz de volta, com atraso. Para mandar só o som de um vídeo ou jogo, compartilhe uma aba ou use o app do Papo para Windows.';
+  if (status === 'ended') return 'O som do computador parou de ser capturado (a saída de som mudou ou foi desconectada). Use "Trocar" para capturar de novo.';
+  return '';
+}
+
+function screenError(e) {
+  if (e?.name === 'AbortError') return; // fechou o seletor
+  if (e?.name === 'NotAllowedError') {
+    // Cancelar o seletor também chega como "não permitido": só avisa quando foi o sistema que bloqueou.
+    if (/system/i.test(e.message || '')) toast('O sistema bloqueou a captura da tela. Libere o navegador nas configurações de privacidade do computador e tente de novo.', 'error', 8000);
+    return;
+  }
+  const why = e?.name === 'NotReadableError' ? 'o sistema não deixou capturar (outro programa pode estar usando a captura)'
+    : e?.name === 'NotFoundError' ? 'nenhuma tela ou janela disponível' : (e?.message || e?.name || 'erro desconhecido');
+  toast('Não foi possível compartilhar a tela: ' + why, 'error', 7000);
+}
+
 let screenBusy = false;
 export async function toggleScreen() {
   if (!session || screenBusy) return;
   if (session.screen) return stopScreen();
   if (!navigator.mediaDevices?.getDisplayMedia) { toast('Seu navegador não permite compartilhar a tela.', 'error'); return; }
-  const L = session.screenLimits || { width: 1280, height: 720, fps: 30 };
+  const s = session;
+  const L = s.screenLimits || DEFAULT_SCREEN;
   let stream;
+  let caps;
   screenBusy = true;
   try {
+    caps = await screenCaps();
     await POST('/api/voice/state', { screen: true });
-    stream = await navigator.mediaDevices.getDisplayMedia({
-      video: { width: { ideal: L.width, max: L.width }, height: { ideal: L.height, max: L.height }, frameRate: { ideal: L.fps, max: L.fps } },
-      audio: false,
-      selfBrowserSurface: 'exclude',
-      surfaceSwitching: 'include',
-    });
+    stream = await captureScreen(L, caps);
   } catch (e) {
     POST('/api/voice/state', { screen: false }).catch(() => {});
-    if (e.name !== 'NotAllowedError' && e.name !== 'AbortError') toast('Não foi possível compartilhar a tela: ' + (e.message || e.name), 'error');
+    screenError(e);
     return;
   } finally { screenBusy = false; }
-  if (!session) { stream.getTracks().forEach((t) => t.stop()); return; }
+  if (session !== s) { stream.getTracks().forEach((t) => t.stop()); return; }
   const track = stream.getVideoTracks()[0];
-  track.contentHint = L.fps > 30 ? 'motion' : 'detail';
-  try { await track.applyConstraints({ width: { max: L.width }, height: { max: L.height }, frameRate: { max: L.fps } }); } catch { /* ignora */ }
-  track.addEventListener('ended', () => stopScreen()); // "Parar de compartilhar" do sistema ou janela fechada
+  watchScreenTrack(track);
   session.screen = stream;
   // Tela inteira: a própria prévia, vista na mesma tela, vira um "espelho infinito" (a captura mostra a prévia, que mostra
   // a captura…). Nesse caso a prévia começa escondida; janela/aba aparecem normalmente.
   session.screenSurface = screenSurface(track);
   ownPreview = session.screenSurface !== 'monitor';
-  for (const p of session.peers.values()) p.senders.screen = p.pc.addTrack(track, stream);
+  setupScreenAudio(stream.getAudioTracks()[0] || null, caps);
+  await applyScreenQuality(false);
+  for (const p of session.peers.values()) {
+    p.senders.screen = p.pc.addTrack(track, stream);
+    if (session.screenAudio) p.senders.screenAudio = p.pc.addTrack(session.screenAudio, stream);
+  }
   for (const p of session.peers.values()) setTimeout(() => applySenderLimits(p), 1500);
   pushState();
   renderAll();
-  toast(`Compartilhando a tela em até ${L.height}p a ${L.fps} qps${S.me.plus ? ' (Papo Plus)' : ''}.`);
+  const P = screenProfile(L);
+  const st = session.screenAudioStatus;
+  toast(`Compartilhando a tela em até ${P.height}p a ${P.fps} qps${S.me.plus ? ' (Papo Plus)' : ''}${st === 'on' ? ', com o som do computador' : ''}.`);
+  if (st === 'echo-risk') toast('O som do computador ficou pausado: o navegador o mandaria junto com as vozes da chamada. Veja as opções na barra da transmissão.', 'info', 8000);
 }
+
+/** A captura acabou sem a pessoa clicar em Parar (janela fechada, "Parar" do sistema, captura perdida). */
+function watchScreenTrack(track) {
+  track.addEventListener('ended', () => {
+    if (session?.screen?.getVideoTracks()[0] !== track) return; // já trocada ou parada
+    stopScreen();
+    toast('O compartilhamento terminou: a janela compartilhada foi fechada ou a captura foi interrompida.', 'info', 6000);
+  });
+}
+
+function setupScreenAudio(track, caps) {
+  const s = session;
+  s.screenAudio = track;
+  s.screenAudioStatus = classifyScreenAudio(track, caps);
+  s.screenAudioReason = screenAudioReason(s.screenAudioStatus, caps);
+  // Com risco de eco, o som começa PAUSADO (a faixa manda silêncio); só vai se a pessoa escolher.
+  s.screenAudioMuted = s.screenAudioStatus !== 'on';
+  if (!track) return;
+  try { track.contentHint = 'music'; } catch { /* ignora */ }
+  track.enabled = !s.screenAudioMuted;
+  track.addEventListener('ended', () => {
+    const cur = session;
+    if (!cur?.screen || cur.screenAudio !== track) return;
+    for (const p of cur.peers.values()) if (p.senders.screenAudio) { try { p.pc.removeTrack(p.senders.screenAudio); } catch { /* ignora */ } p.senders.screenAudio = null; }
+    try { cur.screen.removeTrack(track); } catch { /* ignora */ }
+    cur.screenAudio = null;
+    cur.screenAudioStatus = 'ended';
+    cur.screenAudioReason = screenAudioReason('ended', {});
+    pushState();
+    renderAll();
+    toast('O som do computador parou de ser capturado. A tela continua sendo compartilhada.', 'info', 6000);
+  });
+}
+
+/** Pausa ou volta a mandar o som do computador (a tela continua). */
+export function setScreenAudioMuted(m) {
+  const s = session;
+  if (!s?.screenAudio) return;
+  s.screenAudioMuted = !!m;
+  s.screenAudio.enabled = !s.screenAudioMuted;
+  pushState();
+  renderAll();
+}
+async function onScreenAudioClick() {
+  const s = session;
+  if (!s?.screen) return;
+  if (!s.screenAudio) { toast(s.screenAudioReason || 'Sem o som do computador nesta transmissão.', 'info', 8000); return; }
+  if (s.screenAudioStatus === 'echo-risk' && s.screenAudioMuted) {
+    const go = await confirmDialog({ title: 'Enviar o som do computador?', message: s.screenAudioReason, confirmLabel: 'Enviar mesmo assim' });
+    if (!go || session !== s) return;
+  }
+  setScreenAudioMuted(!s.screenAudioMuted);
+}
+
+/** Aplica a qualidade escolhida na captura (resolução e quadros) e nos envios. */
+async function applyScreenQuality(senders = true) {
+  const s = session;
+  const track = s?.screen?.getVideoTracks()[0];
+  if (!track) return;
+  const P = screenProfile(s.screenLimits);
+  try { track.contentHint = P.hint; } catch { /* ignora */ }
+  try { await track.applyConstraints({ width: { max: P.width }, height: { max: P.height }, frameRate: { max: P.fps } }); } catch { /* ignora */ }
+  if (senders && session === s) for (const p of s.peers.values()) applySenderLimits(p);
+}
+export async function setScreenQuality(q) {
+  if (!SCREEN_QUALITY[q]) return;
+  prefs.screenQuality = q;
+  savePrefs();
+  await applyScreenQuality();
+  if (session?.screen) toast(`Qualidade da transmissão: ${SCREEN_QUALITY[q].label}.`);
+  renderShareBar();
+}
+
+/** Troca o que está sendo compartilhado sem parar a transmissão (quem assiste não perde a conexão). */
+export async function switchScreen() {
+  const s = session;
+  if (!s?.screen || screenBusy) return;
+  const L = s.screenLimits || DEFAULT_SCREEN;
+  let fresh;
+  let caps;
+  screenBusy = true;
+  try {
+    caps = await screenCaps();
+    fresh = await captureScreen(L, caps);
+  } catch (e) { screenError(e); return; } finally { screenBusy = false; }
+  if (session !== s || !s.screen) { fresh.getTracks().forEach((t) => t.stop()); return; }
+  const box = s.screen; // a mesma transmissão (mesmo id): só as faixas mudam
+  const oldV = box.getVideoTracks()[0];
+  const newV = fresh.getVideoTracks()[0];
+  const oldA = s.screenAudio;
+  const newA = fresh.getAudioTracks()[0] || null;
+  box.removeTrack(oldV);
+  box.addTrack(newV);
+  watchScreenTrack(newV);
+  for (const p of s.peers.values()) { try { await p.senders.screen?.replaceTrack(newV); } catch { /* conexão fechando */ } }
+  oldV.stop();
+  // Som: com som antes e depois, troca a faixa no mesmo envio (sem renegociar); senão tira ou acrescenta.
+  if (oldA) {
+    try { box.removeTrack(oldA); } catch { /* ignora */ }
+    s.screenAudio = null; // antes de parar: o aviso de "som parou" não vale para a troca
+    for (const p of s.peers.values()) {
+      if (!p.senders.screenAudio) continue;
+      if (newA) { try { await p.senders.screenAudio.replaceTrack(newA); } catch { /* conexão fechando */ } }
+      else { try { p.pc.removeTrack(p.senders.screenAudio); } catch { /* ignora */ } p.senders.screenAudio = null; }
+    }
+    oldA.stop();
+  }
+  if (newA) box.addTrack(newA);
+  setupScreenAudio(newA, caps);
+  if (s.screenAudio) for (const p of s.peers.values()) if (!p.senders.screenAudio) p.senders.screenAudio = p.pc.addTrack(s.screenAudio, box);
+  s.screenSurface = screenSurface(newV);
+  ownPreview = s.screenSurface !== 'monitor';
+  const v = videoEls.get(S.me.id + ':screen');
+  if (v) { v.srcObject = null; v.srcObject = box; v.play().catch(() => {}); }
+  await applyScreenQuality();
+  fpc.clearAll(S.me.id); // o conteúdo mudou: as marcações antigas não apontam mais para nada
+  pushState();
+  renderAll();
+  toast('Transmissão trocada.', 'success');
+}
+
+/** Liga ou desliga a interação (ponteiros e marcações) na minha tela. */
+export function setScreenInteract(on) {
+  const s = session;
+  if (!s?.screen) return;
+  s.screenInteract = !!on;
+  pushState();
+  fpc.applyPermissions(S.me.id);
+  renderAll();
+}
+/** Tira (ou devolve) a interação de uma pessoa na minha tela. */
+export function setScreenBlocked(uid, blocked) {
+  const s = session;
+  if (!s?.screen || uid === S.me.id) return;
+  if (blocked) { if (s.screenBlocked.size >= 10) return; s.screenBlocked.add(uid); } else s.screenBlocked.delete(uid);
+  s.fpcRequests.delete(uid);
+  pushState();
+  fpc.applyPermissions(S.me.id);
+  renderShareBar();
+}
+function onInteractRequest(uid) {
+  const s = session;
+  if (!s?.screen) return;
+  s.fpcRequests.add(uid);
+  toast(`${nameOf(uid)} pediu para interagir com a sua tela.`, 'info', 6000);
+  renderShareBar();
+}
+function answerRequest(uid, allow) {
+  const s = session;
+  if (!s?.screen) return;
+  s.fpcRequests.delete(uid);
+  if (allow) {
+    s.screenBlocked.delete(uid);
+    if (!s.screenInteract) { setScreenInteract(true); return; }
+    pushState();
+    fpc.applyPermissions(S.me.id);
+  }
+  renderShareBar();
+}
+
+// ---- quem está vendo: o vídeo da tela é pausado para quem não está olhando (o som continua)
+function screenWanted(uid) {
+  const w = session?.watchers.get(uid);
+  return !w || w.on !== false || Date.now() - w.at < PAUSE_AFTER_MS;
+}
+function onWatch(uid, on) {
+  const s = session;
+  if (!s?.screen) return;
+  const w = s.watchers.get(uid) || { on: true, at: 0, timer: 0 };
+  clearTimeout(w.timer);
+  w.on = on;
+  w.at = Date.now();
+  s.watchers.set(uid, w);
+  if (on) applyScreenActive(uid);
+  else w.timer = setTimeout(() => applyScreenActive(uid), PAUSE_AFTER_MS + 50);
+}
+async function applyScreenActive(uid) {
+  const s = session;
+  const p = s?.peers.get(uid);
+  const snd = p?.senders.screen;
+  if (!snd?.track) return;
+  const want = screenWanted(uid);
+  try {
+    const params = snd.getParameters();
+    if (!params.encodings?.length) return;
+    if (params.encodings[0].active !== want) { params.encodings[0].active = want; await snd.setParameters(params); }
+    p.screenPaused = !want;
+  } catch { /* ainda negociando: os limites aplicam depois */ }
+  if (session === s) renderShareBar();
+}
+
+fpc.attach({
+  /** Manda pelos canais de dados abertos (todos, ou só `to`). O canal rápido descarta o ponteiro se estiver cheio. */
+  send(text, { live = false, to = null } = {}) {
+    if (!session) return 0;
+    let n = 0;
+    for (const p of session.peers.values()) {
+      if (to != null && p.userId !== to) continue;
+      const ch = live ? p.dcLive : p.dc;
+      if (ch?.readyState !== 'open' || (live && ch.bufferedAmount > 65536)) continue;
+      try { ch.send(text); n++; } catch { /* canal fechando */ }
+    }
+    return n;
+  },
+  room: () => (session ? S.voice.get(session.channelId) || new Map() : null),
+  mySharing: () => (session?.screen ? { interact: session.screenInteract, blocked: session.screenBlocked } : null),
+  onWatch,
+  onRequest: onInteractRequest,
+  setInteract: (on) => setScreenInteract(on),
+  previewHidden: () => !!session?.screen && !ownPreview,
+});
 
 /** Tipo do que está sendo compartilhado: 'monitor' (tela inteira), 'window', 'browser' ou '' (desconhecido).
  * O app do Windows (Electron) nem sempre preenche displaySurface; lá o rótulo da faixa é o id da fonte ("screen:…"). */
@@ -588,34 +1018,110 @@ export function screenSurface(track) {
 }
 
 function stopScreen() {
-  if (!session?.screen) return;
-  for (const p of session.peers.values()) { if (p.senders.screen) { try { p.pc.removeTrack(p.senders.screen); } catch { /* ignora */ } p.senders.screen = null; } }
-  session.screen.getTracks().forEach((t) => t.stop());
-  session.screen = null;
-  session.screenSurface = '';
+  const s = session;
+  if (!s?.screen) return;
+  for (const p of s.peers.values()) {
+    for (const k of ['screen', 'screenAudio']) if (p.senders[k]) { try { p.pc.removeTrack(p.senders[k]); } catch { /* ignora */ } p.senders[k] = null; }
+    p.screenPaused = false;
+  }
+  // Nenhuma faixa de vídeo ou de som fica ligada depois que a transmissão termina.
+  s.screen.getTracks().forEach((t) => t.stop());
+  s.screenAudio?.stop();
+  s.screen = null;
+  s.screenSurface = '';
+  s.screenAudio = null;
+  s.screenAudioStatus = '';
+  s.screenAudioReason = '';
+  s.screenAudioMuted = false;
+  s.screenInteract = false;
+  s.screenBlocked.clear();
+  for (const w of s.watchers.values()) clearTimeout(w.timer);
+  s.watchers.clear();
+  s.fpcRequests.clear();
+  s.screenOut = null;
+  fpc.endShare(S.me.id);
   pushState();
   renderAll();
 }
+
+/** Pega o microfone de novo com as opções atuais (aparelho, supressão de ruído…) e troca nas conexões, sem renegociar. */
+async function reacquireMic() {
+  if (!session?.mic) return;
+  const s = session;
+  try {
+    const mic = await getMic(s.channelId);
+    if (session !== s) { mic.getTracks().forEach((t) => t.stop()); return; }
+    const track = mic.getAudioTracks()[0];
+    for (const p of s.peers.values()) await p.senders.mic?.replaceTrack(track);
+    s.mic.getTracks().forEach((t) => t.stop());
+    s.mic = mic;
+    s.micNoise = micConstraints(s.channelId).audio.noiseSuppression;
+    applyMicEnabled();
+    watchLevel(S.me.id, mic);
+  } catch (e) { toast(`Não foi possível trocar o microfone (${mediaError(e)}).`, 'error'); }
+}
+
+/**
+ * Aplica na chamada em andamento a configuração ATUAL do canal: cancelamento de ruído (pega o microfone de novo se
+ * mudou) e qualidade do áudio (limite de envio das conexões). Antes valia só o que estava configurado ao entrar.
+ */
+async function applyChannelAudio() {
+  if (!session) return;
+  const ch = findChannel(session.channelId)?.channel;
+  if (!ch) return;
+  const wantedBitrate = ch.audioBitrate || session.audioLimits?.bitrate || 64000;
+  if (ch.type === 'voice' && session.audioLimits?.bitrate !== wantedBitrate) {
+    session.audioLimits = { ...session.audioLimits, bitrate: wantedBitrate };
+    for (const p of session.peers.values()) applySenderLimits(p);
+  }
+  if (session.mic && session.micNoise !== micConstraints(session.channelId).audio.noiseSuppression) await reacquireMic();
+}
+
+/** As permissões ou a configuração do canal da chamada mudaram (estrutura do servidor atualizada). */
+async function onChannelChanged() {
+  const s = session;
+  if (!s || s.joining) return;
+  const f = findChannel(s.channelId);
+  if (!f?.server) return; // conversa direta não tem regras por canal
+  const ch = f.channel;
+  const canSpeak = canInChannel(ch, CHANNEL_PERM.SPEAK);
+  if (canSpeak !== s.canSpeak) {
+    s.canSpeak = canSpeak;
+    if (canSpeak) {
+      // Liberado no meio da chamada: continua mudo até a pessoa ativar o microfone (nada de ficar "no ar" de surpresa).
+      prefs.muted = true;
+      savePrefs();
+      toast('Agora você pode falar neste canal. Ative o microfone quando quiser.', 'info', 6000);
+    } else {
+      toast('Você não tem mais permissão para falar neste canal: seu microfone foi desligado.', 'error', 6000);
+    }
+    applyMicEnabled();
+    pushState();
+  }
+  if (s.cam && !canInChannel(ch, CHANNEL_PERM.VIDEO)) {
+    await toggleCamera();
+    toast('Você não tem mais permissão para usar a câmera neste canal.', 'error');
+  }
+  if (s.screen && !canInChannel(ch, CHANNEL_PERM.STREAM)) {
+    stopScreen();
+    toast('Você não tem mais permissão para compartilhar a tela neste canal.', 'error');
+  }
+  await applyChannelAudio();
+  renderAll();
+}
+on('server-structure', (sid) => {
+  if (session && findChannel(session.channelId)?.server?.id === sid) onChannelChanged().catch((e) => console.error('[voz]', e));
+});
 
 export async function setPref(key, value) {
   prefs[key] = value;
   savePrefs();
   if (!session) return;
-  if (['inputId', 'noiseSuppression', 'echoCancellation', 'autoGainControl'].includes(key) && session.mic) {
-    try {
-      const mic = await getMic(session.channelId);
-      const track = mic.getAudioTracks()[0];
-      for (const p of session.peers.values()) await p.senders.mic?.replaceTrack(track);
-      session.mic.getTracks().forEach((t) => t.stop());
-      session.mic = mic;
-      applyMicEnabled();
-      watchLevel(S.me.id, mic);
-    } catch (e) { toast(`Não foi possível trocar o microfone (${mediaError(e)}).`, 'error'); }
-  }
+  if (['inputId', 'noiseSuppression', 'echoCancellation', 'autoGainControl'].includes(key) && session.mic) await reacquireMic();
   if (key === 'outputId') {
     for (const p of session.peers.values()) for (const a of p.audioEls.values()) a.setSinkId?.(value || '').catch(() => {});
   }
-  if (key === 'cameraId' && session.cam) {
+  if ((key === 'cameraId' || key === 'camQuality') && session.cam) {
     try {
       const cam = await getCam();
       const track = cam.getVideoTracks()[0];
@@ -679,7 +1185,7 @@ setInterval(() => {
     const rms = Math.sqrt(sum / l.data.length);
     const st = S.voice.get(session.channelId)?.get(uid);
     const isMe = uid === S.me.id;
-    const silent = isMe ? prefs.muted || prefs.deafened || !session.mic : st?.muted;
+    const silent = isMe ? prefs.muted || prefs.deafened || !session.mic || speakBlocked() : st?.muted;
     if (rms > 0.02 && !silent) l.loudAt = now;
     const on = !silent && now - l.loudAt < 350; // pequena "memória" evita o anel piscando entre sílabas
     if (on !== speaking.has(uid)) {
@@ -718,6 +1224,46 @@ setInterval(async () => {
   paintPing();
 }, 3000);
 
+// Qualidade REAL da tela (estatísticas do WebRTC), só enquanto há tela compartilhada: o que estou enviando e o que
+// chega de cada pessoa. Quando a conexão aperta, o próprio WebRTC baixa a resolução ou os quadros e volta sozinho
+// quando melhora; aqui só mostramos o que está acontecendo, sem prometer mais que isso.
+setInterval(async () => {
+  const s = session;
+  if (!s || s.joining) return;
+  const room = S.voice.get(s.channelId);
+  const remote = [...(room?.values() || [])].some((st) => st.screen && st.userId !== S.me.id);
+  if (!s.screen && !remote) return;
+  if (s.screen) {
+    let out = null;
+    for (const p of s.peers.values()) {
+      const snd = p.senders.screen;
+      if (!snd?.track || p.screenPaused) continue;
+      try {
+        (await snd.getStats()).forEach((r) => {
+          if (r.type !== 'outbound-rtp' || r.kind !== 'video' || !r.frameHeight) return;
+          const o = { w: r.frameWidth || 0, h: r.frameHeight || 0, fps: Math.round(r.framesPerSecond || 0), limit: r.qualityLimitationReason || 'none' };
+          if (!out || o.h < out.h || (o.h === out.h && o.fps < out.fps)) out = o; // vale o pior envio (a conexão mais fraca)
+        });
+      } catch { /* conexão fechando */ }
+    }
+    if (session !== s) return;
+    s.screenOut = out;
+    paintShareNow();
+  }
+  for (const p of s.peers.values()) {
+    const st = room?.get(p.userId);
+    const track = st?.screen ? p.streams.get(st.screenStream)?.getVideoTracks()[0] : null;
+    const rcv = track && p.pc.getReceivers().find((r) => r.track === track);
+    if (!rcv) { s.screenIn.delete(p.userId); continue; }
+    try {
+      (await rcv.getStats()).forEach((r) => {
+        if (r.type === 'inbound-rtp' && r.kind === 'video') s.screenIn.set(p.userId, { w: r.frameWidth || 0, h: r.frameHeight || 0, fps: Math.round(r.framesPerSecond || 0), lost: r.packetsLost || 0, received: r.packetsReceived || 0 });
+      });
+    } catch { /* conexão fechando */ }
+  }
+  if (session === s) paintViewerQuality();
+}, 2000);
+
 // ===================================================================== estado da conexão
 /** { kind: 'connecting'|'reconnecting'|'failed'|'ok', text } */
 function connectionStatus() {
@@ -728,11 +1274,11 @@ function connectionStatus() {
   if (peers.some((p) => p.pc.connectionState === 'failed')) return { kind: 'failed', text: 'Falha na conexão' };
   if (peers.some((p) => p.pc.connectionState === 'disconnected')) return { kind: 'reconnecting', text: 'Reconectando…' };
   if (peers.some((p) => ['new', 'connecting'].includes(p.pc.connectionState))) return { kind: 'connecting', text: 'Conectando…' };
-  return { kind: 'ok', text: 'Voz conectada' };
+  return { kind: 'ok', text: 'Na chamada' };
 }
 const peerState = (uid) => session?.peers.get(uid)?.pc.connectionState || null;
 
-// ===================================================================== painel "Voz conectada" (barra lateral)
+// ===================================================================== cartão "Na chamada" (pé da barra lateral)
 export function renderVoicePanel(slot) {
   if (slot) panelEl = slot;
   if (!panelEl) return;
@@ -820,11 +1366,11 @@ function syncTileFsButtons() {
 function computeTiles() {
   const f = findChannel(session.channelId);
   const states = [...(S.voice.get(session.channelId)?.values() || [])].sort((a, b) => a.joinedAt - b.joinedAt);
-  if (!states.some((s) => s.userId === S.me.id)) states.unshift({ userId: S.me.id, muted: prefs.muted, deafened: prefs.deafened, video: !!session.cam, screen: !!session.screen, joinedAt: 0 });
+  if (!states.some((s) => s.userId === S.me.id)) states.unshift({ userId: S.me.id, muted: prefs.muted || speakBlocked(), deafened: prefs.deafened, video: !!session.cam, screen: !!session.screen, joinedAt: 0 });
   const tiles = [];
   for (const st of states) {
     const isMe = st.userId === S.me.id;
-    const live = isMe ? { ...st, muted: prefs.muted || !session.mic, deafened: prefs.deafened } : st;
+    const live = isMe ? { ...st, muted: prefs.muted || !session.mic || speakBlocked(), deafened: prefs.deafened } : st;
     const screen = isMe ? session.screen : st.screen ? streamFor(st.userId, st.screenStream) : null;
     const cam = isMe ? session.cam : st.video ? streamFor(st.userId, st.camStream) : null;
     if (screen || (!isMe && st.screen)) tiles.push({ key: st.userId + ':screen', st: live, stream: screen, kind: 'screen', waiting: !screen, hidden: isMe && !!screen && !ownPreview });
@@ -844,11 +1390,12 @@ export function setStage(el) {
   stageEl = el;
   stageParts = {
     top: h('div', { class: 'stage-top' }),
+    share: h('div', { class: 'fpc-sharebar-slot' }), // barra de quem está compartilhando (Friend-PC)
     body: h('div', { class: 'stage-body' }),
     controls: h('div', { class: 'stage-controls' }),
     handle: h('div', { class: 'stage-resize', attrs: { role: 'separator', 'aria-orientation': 'horizontal', 'aria-label': 'Ajustar a altura da chamada', tabindex: '0' } }),
   };
-  el.append(stageParts.top, stageParts.body, stageParts.controls, stageParts.handle);
+  el.append(stageParts.top, stageParts.share, stageParts.body, stageParts.controls, stageParts.handle);
   ro?.observe(stageParts.body);
   setupDockResize(stageParts.handle);
   renderCallStage();
@@ -916,31 +1463,43 @@ export function renderCallStage() {
         mini ? null : h('span', { class: 'tile-calling', text: 'Você está compartilhando a tela inteira' }),
         mini || !big ? null : h('span', { class: 'tile-note', text: 'A prévia fica escondida para não virar um espelho infinito da sua própria tela. Quem assiste vê normalmente.' }),
         mini ? null : h('button', { class: 'btn secondary small', type: 'button', attrs: { 'data-testid': 'show-own-preview' }, on: { click: (e) => { e.stopPropagation(); setOwnPreview(true); } } }, icon('eye', 16), ' Mostrar prévia')));
-    } else if (t.stream) { tile.append(videoFor(t.key, t.stream, t.mirror)); used.add(t.key); }
-    else {
+    } else if (t.stream) {
+      const v = videoFor(t.key, t.stream, t.mirror);
+      tile.append(v);
+      used.add(t.key);
+      // Friend-PC: ponteiros e marcações numa camada por cima da imagem (ferramentas só nos blocos grandes).
+      if (t.kind === 'screen' && !mini) fpc.mount(tile, uid, v, { toolbar: big || !focus });
+    } else {
       tile.append(h('div', { class: 'tile-center' },
         t.kind === 'screen' ? icon('screen', mini ? 22 : 36, 'tile-screen-icon') : avatarEl(u, mini ? 36 : big ? 112 : 80, { cls: 'tile-avatar' }),
         t.placeholder ? h('span', { class: 'tile-calling', text: t.placeholder })
-          : t.waiting ? h('span', { class: 'tile-calling', text: 'Carregando a transmissão…' })
+          : t.waiting ? h('span', { class: 'tile-calling', text: ps === 'failed' ? `Sem conexão com ${name}` : 'Carregando a transmissão…' })
             : linking && !mini ? h('span', { class: 'tile-calling', text: ps === 'failed' ? 'Sem conexão' : 'Conectando…' }) : null));
     }
     const status = t.kind === 'screen' ? null
       : t.st.deafened ? icon('headphonesOff', 14, 'red')
         : t.st.muted ? icon('micOff', 14, 'red') : null;
+    // Tela: quem transmite (foto) e se o som do computador vem junto.
+    const shareAudio = t.kind === 'screen' && (isMe ? screenAudioLive() : !!t.st.screenAudio);
+    const audioText = shareAudio ? 'Com o som do computador' : 'Sem o som do computador';
     tile.append(h('div', { class: 'tile-label' },
       t.kind === 'screen' ? h('span', { class: 'live-badge', text: 'AO VIVO' }) : null,
+      t.kind === 'screen' && !mini ? avatarEl(u, 18, { cls: 'fpc-label-avatar' }) : null,
       h('span', { class: 'ellipsis', text: label, style: { color: t.kind === 'screen' ? null : userColor(uid) } }),
       status,
+      t.kind === 'screen' && !mini ? h('span', { class: ['fpc-audio-ind', shareAudio && 'on'], attrs: { role: 'img', 'aria-label': audioText, 'data-tip': audioText, 'data-testid': 'screen-audio-state-' + uid, 'data-state': shareAudio ? 'on' : 'off' } }, icon(shareAudio ? 'speaker' : 'speakerOff', 14)) : null,
+      remote && t.kind === 'screen' && big && t.stream ? h('span', { class: 'fpc-q', dataset: { fpcQ: String(uid) } }) : null,
       remote && t.kind === 'cam' && userMutedLocally(uid) ? h('span', { attrs: { 'data-tip': 'Silenciado só para você' } }, icon('eyeOff', 14)) : null));
     if (!t.placeholder && !mini) {
       tile.append(h('div', { class: 'tile-tools' },
         iconBtn('pin', isPinned ? 'Tirar do destaque' : 'Destacar', (e) => { e.stopPropagation(); togglePin(t.key); }, { size: 16, active: isPinned, cls: 'tile-tool' }),
         t.stream && !t.hidden ? fsTool(tile) : null,
         isMe && t.kind === 'screen' && t.stream && !t.hidden && session.screenSurface === 'monitor' ? iconBtn('eyeOff', 'Esconder a prévia', (e) => { e.stopPropagation(); setOwnPreview(false); }, { size: 16, cls: 'tile-tool' }) : null,
-        remote && t.kind === 'cam' ? iconBtn('headphones', 'Volume de ' + name, (e) => { e.stopPropagation(); openVolumeMenu(uid, e.currentTarget); }, { size: 16, cls: 'tile-tool' }) : null));
+        remote && t.kind === 'cam' ? iconBtn('headphones', 'Volume de ' + name, (e) => { e.stopPropagation(); openVolumeMenu(uid, e.currentTarget); }, { size: 16, cls: 'tile-tool' }) : null,
+        remote && t.kind === 'screen' && t.st.screenAudio ? screenVolumeBtn(uid, name) : null));
     }
     if (!t.placeholder) {
-      tile.addEventListener('click', (e) => { if (!e.target.closest('.tile-tools')) { if (mini) setStageMode(lastBigMode); else togglePin(t.key); } });
+      tile.addEventListener('click', (e) => { if (!e.target.closest('.tile-tools, .fpc-tools')) { if (mini) setStageMode(lastBigMode); else togglePin(t.key); } });
       tile.addEventListener('dblclick', () => { if (t.stream && !t.hidden) toggleFullscreen(tile); });
       tile.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); togglePin(t.key); }
@@ -955,6 +1514,8 @@ export function renderCallStage() {
           remote && t.kind === 'cam' && 'sep',
           remote && t.kind === 'cam' && { label: 'Volume…', icon: 'headphones', onClick: () => openVolumeMenu(uid, { x: e.clientX, y: e.clientY }) },
           remote && t.kind === 'cam' && { label: userMutedLocally(uid) ? 'Reativar som para mim' : 'Silenciar para mim', checked: userMutedLocally(uid), onClick: () => setUserMutedLocally(uid, !userMutedLocally(uid)) },
+          remote && t.kind === 'screen' && t.st.screenAudio && 'sep',
+          remote && t.kind === 'screen' && t.st.screenAudio && { label: 'Som da tela…', icon: 'speaker', onClick: () => openScreenVolumeMenu(uid, { x: e.clientX, y: e.clientY }) },
           !isMe && 'sep',
           !isMe && { label: 'Ver perfil', onClick: () => import('./profile.js').then((p) => p.openProfileCard(uid, tile, f?.server?.id ?? null)) },
         ]);
@@ -972,6 +1533,8 @@ export function renderCallStage() {
     stageParts.body.append(h('div', { class: ['stage-grid', 'n' + Math.min(tiles.length, 9)] }, tiles.map((t) => tileEl(t))));
   }
   for (const k of [...videoEls.keys()]) if (!used.has(k)) { videoEls.get(k).srcObject = null; videoEls.delete(k); }
+  // Friend-PC: avisa quem compartilha se a tela dele está no meu palco (senão ele pausa o vídeo para mim).
+  fpc.setVisibleScreens(tiles.filter((t) => t.kind === 'screen' && t.st.userId !== S.me.id).map((t) => t.st.userId));
 
   // ---- barra de cima
   const title = f ? (f.server ? f.channel.name : `Chamada com ${f.channel.name}`) : 'Chamada';
@@ -987,7 +1550,7 @@ export function renderCallStage() {
       st.kind === 'ok' ? null : h('span', { class: 'stage-conn-dot' }), st.kind === 'ok' ? null : h('span', { text: st.text }),
       st.kind === 'failed' ? h('button', { class: 'btn link small', type: 'button', text: 'Tentar de novo', on: { click: () => retryConnections() } }) : null),
     h('span', { class: 'stage-ping', attrs: { 'data-ping-tip': '' } }, icon('signal', 14), h('span', { dataset: { ping: '' } })),
-    session.screen ? h('span', { class: 'stage-sharing' }, h('span', { class: 'live-dot' }), h('span', { text: 'Você está compartilhando' }),
+    session.screen && mini ? h('span', { class: 'stage-sharing' }, h('span', { class: 'live-dot' }), h('span', { text: 'Você está compartilhando' }),
       h('button', { class: 'btn danger small', type: 'button', text: 'Parar', attrs: { 'data-testid': 'stop-screen' }, on: { click: stopScreen } })) : null,
     h('span', { class: 'spacer' }),
     !mini && tiles.length > 1 && (shown.length || pinned) ? iconBtn(focus ? 'users' : 'pin', focus ? 'Ver todos em grade' : 'Voltar ao destaque', () => { if (focus) { pinned = null; gridOnly = true; } else gridOnly = false; renderCallStage(); }, { size: 16, cls: 'stage-layout-btn' }) : null,
@@ -999,9 +1562,10 @@ export function renderCallStage() {
   // ---- controles
   const split = (main, caret) => h('div', { class: 'ctl-split' }, main, caret);
   const noMic = !session.mic;
+  const noSpeak = speakBlocked();
   appendKids(stageParts.controls,
     split(
-      iconBtn(prefs.muted || noMic ? 'micOff' : 'mic', noMic ? 'Sem microfone — clique para tentar de novo' : prefs.muted ? 'Ativar microfone' : 'Silenciar microfone', toggleMute, { cls: ['round', (prefs.muted || noMic) && 'off'].filter(Boolean).join(' ') }),
+      iconBtn(prefs.muted || noMic || noSpeak ? 'micOff' : 'mic', noSpeak ? 'Sem permissão para falar neste canal' : noMic ? 'Sem microfone — clique para tentar de novo' : prefs.muted ? 'Ativar microfone' : 'Silenciar microfone', toggleMute, { cls: ['round', (prefs.muted || noMic || noSpeak) && 'off'].filter(Boolean).join(' ') }),
       iconBtn('chevronDown', 'Dispositivos de áudio', (e) => { const r = e.currentTarget.getBoundingClientRect(); openAudioMenu(r.left, r.top - 8).catch(toastError); }, { size: 14, cls: 'ctl-caret' })),
     iconBtn(prefs.deafened ? 'headphonesOff' : 'headphones', prefs.deafened ? 'Ativar áudio' : 'Ensurdecer', toggleDeafen, { cls: ['round', prefs.deafened && 'off'].filter(Boolean).join(' ') }),
     split(
@@ -1010,11 +1574,139 @@ export function renderCallStage() {
     iconBtn(session.screen ? 'screenOff' : 'screen', session.screen ? 'Parar de compartilhar' : 'Compartilhar tela', toggleScreen, { cls: ['round', session.screen && 'on'].filter(Boolean).join(' ') }),
     !mini ? iconBtn('gear', 'Configurações de voz e vídeo', () => import('./profile.js').then((p) => p.openUserSettings('voz')), { cls: 'round subtle' }) : null,
     iconBtn('phoneOff', 'Desconectar', () => leave(), { cls: 'round hangup' }));
+  renderShareBar();
+  paintViewerQuality();
   paintPing();
   applyDockHeight();
   scheduleLayout();
 }
+function screenVolumeBtn(uid, name) {
+  const b = iconBtn(screenMutedLocally(uid) ? 'speakerOff' : 'speaker', 'Som da tela de ' + name, (e) => { e.stopPropagation(); openScreenVolumeMenu(uid, e.currentTarget); }, { size: 16, cls: 'tile-tool', active: screenMutedLocally(uid) });
+  b.setAttribute('data-testid', 'screen-audio-' + uid);
+  return b;
+}
 document.addEventListener('fullscreenchange', () => { if (session || stageDirty) renderCallStage(); syncTileFsButtons(); scheduleLayout(); });
+
+// ===================================================================== Friend-PC: barra de quem compartilha
+const SURFACE_LABEL = { monitor: 'a tela inteira', window: 'uma janela', browser: 'uma aba' };
+const VIEWER_TEXT = { connecting: 'Conectando…', paused: 'Não está olhando: vídeo pausado para economizar internet', away: 'Saiu da tela agora', watching: 'Vendo agora' };
+function shareViewers() {
+  const s = session;
+  return [...(S.voice.get(s.channelId)?.values() || [])].filter((st) => st.userId !== S.me.id).map((st) => {
+    const p = s.peers.get(st.userId);
+    const w = s.watchers.get(st.userId);
+    const state = p?.pc.connectionState !== 'connected' ? 'connecting' : p.screenPaused ? 'paused' : w?.on === false ? 'away' : 'watching';
+    return { uid: st.userId, state, allowed: !s.screenBlocked.has(st.userId) };
+  });
+}
+function shareAudioView() {
+  const s = session;
+  if (s.screenAudio?.readyState === 'live') {
+    const risk = s.screenAudioStatus === 'echo-risk';
+    if (s.screenAudioMuted) {
+      return { state: risk ? 'echo-risk' : 'muted', icon: 'speakerOff', text: 'Som pausado', cls: risk ? 'warn' : '', pressed: 'false', aria: 'Som do computador: pausado',
+        tip: risk ? 'Pausado para não mandar as vozes da chamada de volta. Clique para ver as opções.' : 'O som do computador está pausado. Clique para voltar a enviar.' };
+    }
+    return { state: 'on', icon: 'speaker', text: 'Com som', cls: 'on', pressed: 'true', aria: 'Som do computador: enviando',
+      tip: risk ? 'Enviando o som do computador (as vozes da chamada podem ir junto). Clique para pausar.' : 'Enviando o som do computador; as vozes da chamada não vão junto. Clique para pausar.' };
+  }
+  const why = s.screenAudioReason || 'Sem o som do computador nesta transmissão.';
+  return { state: s.screenAudioStatus || 'none', icon: 'speakerOff', text: 'Sem som', cls: 'na', pressed: null, disabled: true, aria: 'Som do computador indisponível. ' + why, tip: why };
+}
+function describeOut(o) {
+  if (!o?.h) return 'aguardando os primeiros quadros';
+  const why = o.limit === 'bandwidth' ? ' · reduzida pela conexão' : o.limit === 'cpu' ? ' · reduzida pelo processador' : '';
+  return `${o.h}p · ${o.fps} qps${why}`;
+}
+/** Atualiza só o texto "enviando agora" (sem redesenhar a barra a cada 2 s). */
+function paintShareNow() {
+  const el = stageParts?.share.querySelector('[data-fpc-now]');
+  if (!el || !session?.screen) return;
+  const o = session.screenOut;
+  el.textContent = o ? describeOut(o) : '';
+  el.dataset.limit = o?.limit && o.limit !== 'none' ? o.limit : '';
+}
+/** Resolução e quadros que chegam de cada tela (no bloco em destaque). */
+function paintViewerQuality() {
+  if (!stageEl || !session) return;
+  for (const el of stageEl.querySelectorAll('[data-fpc-q]')) {
+    const q = session.screenIn.get(Number(el.dataset.fpcQ));
+    const lossy = q && q.received > 50 && q.lost / (q.lost + q.received) > 0.05;
+    el.textContent = q?.h ? `${q.h}p · ${q.fps} qps${lossy ? ' · conexão instável' : ''}` : '';
+    el.dataset.state = lossy ? 'bad' : '';
+  }
+}
+
+function renderShareBar() {
+  const slot = stageParts?.share;
+  if (!slot) return;
+  clear(slot);
+  const s = session;
+  if (!s?.screen || viewMode === 'mini') return;
+  const viewers = shareViewers();
+  const watching = viewers.filter((v) => v.state === 'watching').length;
+  const audio = shareAudioView();
+  const q = SCREEN_QUALITY[prefs.screenQuality] ? prefs.screenQuality : 'auto';
+  const lbl = (text) => h('span', { class: 'fpc-lbl', text });
+  const btn = (cls, attrs, on, ...kids) => h('button', { class: ['btn', 'small', 'fpc-btn', ...cls], type: 'button', attrs, on: { click: on } }, ...kids);
+  slot.append(h('div', { class: 'fpc-sharebar', attrs: { role: 'region', 'aria-label': 'Sua transmissão', 'data-testid': 'fpc-sharebar' } },
+    h('span', { class: 'fpc-live' }, h('span', { class: 'live-dot' }), h('strong', { text: 'Ao vivo' }),
+      h('span', { class: 'fpc-what', attrs: { 'data-testid': 'fpc-what' }, text: 'Compartilhando ' + (SURFACE_LABEL[s.screenSurface] || 'a sua tela') })),
+    btn(['fpc-audio', audio.cls], { 'data-testid': 'fpc-audio', 'data-state': audio.state, 'aria-pressed': audio.pressed, 'aria-disabled': audio.disabled ? 'true' : null, 'data-tip': audio.tip, 'aria-label': audio.aria },
+      onScreenAudioClick, icon(audio.icon, 16), lbl(audio.text)),
+    btn(['fpc-interact', s.screenInteract && 'on'], {
+      role: 'switch', 'aria-checked': String(s.screenInteract), 'data-testid': 'fpc-interact', 'aria-label': 'Interação na sua tela (ponteiros e marcações)',
+      'data-tip': s.screenInteract ? 'Ponteiros e marcações liberados. Clique para desligar.' : 'Deixe os amigos apontarem e marcarem a sua tela. É só uma camada sobre o vídeo: ninguém controla o seu computador.',
+    }, () => setScreenInteract(!s.screenInteract), icon('hand', 16), lbl(s.screenInteract ? 'Interação ligada' : 'Interação desligada'), h('span', { class: 'fpc-switch', attrs: { 'aria-hidden': 'true' } })),
+    btn(['fpc-viewers-btn'], { 'data-testid': 'fpc-viewers', 'aria-haspopup': 'dialog', 'data-tip': 'Quem está na sua transmissão', 'aria-label': `${watching} de ${viewers.length} vendo agora` },
+      (e) => openShareViewers(e.currentTarget), icon('eye', 16), h('span', { class: 'fpc-count', text: String(watching) }), lbl('vendo')),
+    btn(['fpc-quality'], { 'data-testid': 'fpc-quality', 'aria-haspopup': 'menu', 'data-tip': 'Qualidade da transmissão', 'aria-label': 'Qualidade da transmissão: ' + SCREEN_QUALITY[q].label },
+      (e) => openShareQuality(e.currentTarget), icon('sparkle', 16), lbl(SCREEN_QUALITY[q].label), h('span', { class: 'fpc-now', attrs: { 'data-testid': 'fpc-now' }, dataset: { fpcNow: '' } })),
+    btn([], { 'data-testid': 'fpc-switch', 'data-tip': 'Escolher outra tela ou janela sem parar a transmissão', 'aria-label': 'Trocar o que está sendo compartilhado' }, () => switchScreen(), icon('refresh', 16), lbl('Trocar')),
+    s.screenInteract ? btn([], { 'data-testid': 'fpc-clear-all-bar', 'data-tip': 'Apagar as marcações de todos na sua tela', 'aria-label': 'Limpar as marcações' }, () => fpc.clearAll(S.me.id), icon('trash', 16), lbl('Limpar')) : null,
+    h('span', { class: 'spacer' }),
+    h('button', { class: 'btn danger small fpc-stop', type: 'button', attrs: { 'data-testid': 'stop-screen', 'aria-label': 'Parar de compartilhar' }, on: { click: stopScreen } }, icon('screenOff', 16), h('span', { text: 'Parar' }))));
+  for (const uid of s.fpcRequests) {
+    slot.append(h('div', { class: 'fpc-request', attrs: { role: 'alert', 'data-testid': 'fpc-request-' + uid } },
+      icon('hand', 16), h('span', { class: 'fpc-request-text', text: `${nameOf(uid)} pediu para interagir com a sua tela` }),
+      h('span', { class: 'spacer' }),
+      h('button', { class: 'btn small secondary', type: 'button', text: 'Agora não', on: { click: () => answerRequest(uid, false) } }),
+      h('button', { class: 'btn small primary', type: 'button', text: 'Permitir', attrs: { 'data-testid': 'fpc-request-allow' }, on: { click: () => answerRequest(uid, true) } })));
+  }
+  paintShareNow();
+}
+
+function openShareViewers(anchor) {
+  const s = session;
+  if (!s?.screen) return;
+  const rows = shareViewers().map((v) => {
+    const cb = h('input', { type: 'checkbox', checked: v.allowed, disabled: !s.screenInteract, attrs: { 'data-testid': 'fpc-allow-' + v.uid, 'aria-label': 'Deixar ' + nameOf(v.uid) + ' interagir' } });
+    cb.addEventListener('change', () => setScreenBlocked(v.uid, !cb.checked));
+    return h('div', { class: 'fpc-viewer', dataset: { state: v.state } },
+      avatarEl(S.users.get(v.uid), 32),
+      h('div', { class: 'fpc-viewer-who' }, h('strong', { class: 'ellipsis', text: nameOf(v.uid) }), h('span', { class: 'fpc-viewer-state', text: VIEWER_TEXT[v.state] })),
+      h('label', { class: 'check fpc-allow' }, cb, h('span', { text: 'Pode interagir' })));
+  });
+  popout(anchor, h('div', { class: 'fpc-viewers', attrs: { 'data-testid': 'fpc-viewers-list' } },
+    h('div', { class: 'fpc-viewers-head' }, h('strong', { text: 'Na sua transmissão' }),
+      h('span', { class: 'muted small', text: s.screenInteract ? 'Desmarque para tirar a interação de alguém.' : 'Ligue a interação para escolher quem pode apontar e marcar.' })),
+    rows.length ? rows : h('p', { class: 'muted small', text: 'Ninguém mais na chamada ainda.' })),
+  { placement: 'bottom', cls: 'fpc-pop' });
+}
+function openShareQuality(anchor) {
+  const s = session;
+  if (!s?.screen) return;
+  const r = anchor.getBoundingClientRect();
+  const L = s.screenLimits || DEFAULT_SCREEN;
+  const cur = SCREEN_QUALITY[prefs.screenQuality] ? prefs.screenQuality : 'auto';
+  contextMenu(r.left, r.bottom + 6, [
+    { header: 'Qualidade da transmissão' },
+    ...Object.entries(SCREEN_QUALITY).map(([k, q]) => ({ label: `${q.label} — ${q.hint}`, checked: cur === k, onClick: () => setScreenQuality(k) })),
+    'sep',
+    { label: `Limite do seu plano: ${L.height}p a ${L.fps} qps`, disabled: true },
+    { label: 'Enviando agora: ' + (s.screenOut ? describeOut(s.screenOut) : 'ninguém recebendo ainda'), disabled: true },
+  ], { cls: 'audio-menu fpc-quality-menu', title: 'Qualidade da transmissão' });
+}
 
 /** Só a linha de estado (evita recriar o palco inteiro a cada mudança de ICE). */
 function renderStageStatus() {
@@ -1139,7 +1831,7 @@ export function onCallRing({ channelId, from }) {
   if (session?.channelId === channelId) return;
   closeRingModal();
   const dnd = S.me.presenceSetting === 'dnd';
-  if (!dnd) startRinging();
+  if (!dnd && ringOn()) startRinging();
   ringModal = modal({
     title: 'Chamada recebida',
     cls: 'ring-modal',
@@ -1179,6 +1871,10 @@ export function onVoiceState({ channelId, userId, state }) {
       const p = session.peers.get(userId);
       if (p) { closePeer(p); session.peers.delete(userId); }
     }
+    // Friend-PC: a tela dessa pessoa acabou (some o som dela) ou as regras de interação mudaram.
+    const peer = session.peers.get(userId);
+    if (peer && !state?.screen) cleanupScreenAudio(peer);
+    fpc.onState(userId, state);
   }
   renderCallStage();
   renderVoicePanel();
@@ -1188,7 +1884,8 @@ export function onVoiceKicked({ channelId, reason }) {
   if (session?.channelId === channelId) {
     teardown();
     renderAll();
-    toast(reason === 'elsewhere' ? 'Você entrou em uma chamada em outra janela ou aparelho.' : 'Você foi desconectado da voz.', reason === 'elsewhere' ? 'info' : 'error');
+    toast(reason === 'elsewhere' ? 'Você entrou em uma chamada em outra janela ou aparelho.'
+      : reason === 'perms' ? 'Você não tem mais acesso a este canal de voz.' : 'Você foi desconectado da voz.', reason === 'elsewhere' ? 'info' : 'error');
   }
 }
 
@@ -1317,10 +2014,36 @@ export function debugInfo() {
     peers: [...session.peers.values()].map((p) => ({
       userId: p.userId, state: p.pc.connectionState, ice: p.pc.iceConnectionState, gen: p.gen,
       streams: [...p.streams.values()].map((s) => ({ id: s.id, audio: s.getAudioTracks().length, video: s.getVideoTracks().filter((t) => t.readyState === 'live').length })),
-      audio: [...p.audioEls.values()].map((a) => ({ volume: a.volume, muted: a.muted })), // volume local desta pessoa
+      audio: [...p.audioEls].map(([stream, a]) => ({ stream, kind: a.dataset.kind, volume: a.volume, muted: a.muted })), // volume local desta pessoa
+      dc: p.dc?.readyState || null, dcLive: p.dcLive?.readyState || null, dcBuffered: [p.dc?.bufferedAmount ?? null, p.dcLive?.bufferedAmount ?? null],
+      senders: { screen: !!p.senders.screen?.track, screenAudio: !!p.senders.screenAudio?.track }, screenPaused: !!p.screenPaused,
     })),
     rtt: session.rtt ?? null,
+    // Friend-PC
+    screenSurface: session.screenSurface || '',
+    screenAudio: session.screen ? { status: session.screenAudioStatus, muted: session.screenAudioMuted, live: session.screenAudio?.readyState === 'live', enabled: !!session.screenAudio?.enabled, sending: screenAudioLive() } : null,
+    screenInteract: session.screenInteract, screenBlocked: [...session.screenBlocked], requests: [...session.fpcRequests],
+    watchers: Object.fromEntries([...session.watchers].map(([u, w]) => [u, w.on])),
+    quality: prefs.screenQuality, screenOut: session.screenOut, screenIn: Object.fromEntries(session.screenIn),
   };
+}
+/** A transmissão recebida de uma pessoa ('screen' ou 'cam'), para os testes analisarem o som e a imagem. */
+export function debugRemoteStream(uid, kind = 'screen') {
+  if (kind === 'mic') { // a voz recebida de `uid` (para medir o som nos testes)
+    const peer = session?.peers.get(uid);
+    for (const [sid, a] of peer?.audioEls || []) if (a.dataset.kind === 'mic') return peer.streams.get(sid) || a.srcObject || null;
+    return null;
+  }
+  const st = session && S.voice.get(session.channelId)?.get(uid);
+  const id = kind === 'screen' ? st?.screenStream : st?.camStream;
+  return (id && session.peers.get(uid)?.streams.get(id)) || null;
+}
+/** Simula uma conexão apertada para quem compartilha (limita o envio da tela em `bps`; null volta ao normal). */
+export function debugCapScreenBitrate(bps) {
+  if (!session) return false;
+  session.debugCap = Number.isFinite(bps) && bps > 0 ? bps : null;
+  for (const p of session.peers.values()) applySenderLimits(p);
+  return true;
 }
 export async function debugStats() {
   if (!session) return null;

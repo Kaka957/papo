@@ -1,4 +1,6 @@
 // Estado central do aplicativo + um "barramento" simples de eventos.
+import { reportError } from './errors.js';
+
 export const P = { MANAGE_SERVER: 1, MANAGE_CHANNELS: 2, MANAGE_MESSAGES: 4, KICK: 8, BAN: 16, CREATE_INVITE: 32 };
 export const ALL_PERMS = 63;
 export const PERM_LABELS = [
@@ -9,6 +11,16 @@ export const PERM_LABELS = [
   [P.BAN, 'Banir membros', 'Banir e desbanir membros com cargo inferior.'],
   [P.CREATE_INVITE, 'Criar convites', 'Gerar links de convite para o servidor.'],
 ];
+// Permissões de cada canal (mesmos bits do servidor). O servidor calcula as efetivas de cada pessoa (channel.myPerms).
+export const CHANNEL_PERM = {
+  VIEW_CHANNEL: 1, SEND_MESSAGES: 2, CONNECT: 4, SPEAK: 8, VIDEO: 16, STREAM: 32, MANAGE_CHANNEL: 64, BYPASS_USER_LIMIT: 128,
+};
+/** A pessoa tem esta permissão neste canal de servidor? (conversas diretas não têm regras por canal) */
+export const canInChannel = (channel, bit) => channel?.myPerms == null || (channel.myPerms & bit) === bit;
+/** Pode abrir "Editar canal": gerencia os canais do servidor ou só este canal (regra do canal). */
+export const canManageChannel = (serverId, channel) => can(serverId, P.MANAGE_CHANNELS) || ((channel?.myPerms ?? 0) & CHANNEL_PERM.MANAGE_CHANNEL) !== 0;
+/** Máximo de pessoas numa chamada (limite técnico das chamadas em malha, informado pelo servidor). */
+export const voiceCap = () => S.limits?.maxVoicePerRoom || 6;
 export const ROLE_NAMES = { owner: 'Dono', mod: 'Moderador', member: 'Membro' };
 export const ROLE_RANK = { owner: 3, mod: 2, member: 1 };
 export const PRESENCE_LABEL = { online: 'Online', idle: 'Ausente', dnd: 'Não perturbe', invisible: 'Invisível', offline: 'Offline' };
@@ -16,6 +28,8 @@ export const PRESENCE_LABEL = { online: 'Online', idle: 'Ausente', dnd: 'Não pe
 export const S = {
   me: null,
   limits: null,
+  billing: { available: false }, // assinatura do Papo Plus pelo app: o servidor diz se existe (nunca o navegador)
+  modPending: 0, // denúncias esperando análise (só chega para a equipe do Papo: administradores e moderadores)
   plusEmojis: [],
   iceServers: [],
   servers: new Map(),
@@ -24,6 +38,7 @@ export const S = {
   members: new Map(),       // serverId -> Map(userId -> member)
   messages: new Map(),      // channelId -> { list, hasMore, loaded, history }
   readStates: new Map(),    // channelId -> { lastReadId, mentions }
+  notifyPrefs: new Map(),   // serverId -> 'all' | 'mentions' | 'none' (notificações por servidor)
   lastMessageIds: new Map(),
   voice: new Map(),         // channelId -> Map(userId -> state)
   typing: new Map(),        // channelId -> Map(userId -> expira)
@@ -40,7 +55,8 @@ export function on(ev, fn) {
 }
 export function emit(ev, data) {
   for (const fn of listeners.get(ev) || []) {
-    try { fn(data); } catch (e) { console.error(ev, e); }
+    // Uma parte da tela que falha ao se atualizar não impede as outras — mas não passa mais em silêncio.
+    try { fn(data); } catch (e) { reportError(e, { kind: 'listener' }); }
   }
 }
 
